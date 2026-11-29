@@ -1,0 +1,284 @@
+[
+  {
+    "scenario": "stop-loss",
+    "ruleId": "1",
+    "origin": {
+      "chain": "Unichain Sepolia",
+      "tx": "0xf98728199a370c33c1f0a4c00689bd5d18f6a72bd9aaca2d7e63aa71d89bd19a",
+      "block": 69129834,
+      "blockTimeMs": 1795982262000,
+      "link": "https://sepolia.uniscan.xyz/tx/0xf98728199a370c33c1f0a4c00689bd5d18f6a72bd9aaca2d7e63aa71d89bd19a"
+    },
+    "reactive": {
+      "chain": "Reactive Lasna",
+      "tx": "0x8c37799e36815f4d36dc4edce6ae9f44399729c863438a44bcf5bb173eecd2c6",
+      "block": 9560538,
+      "blockTimeMs": 1795982261000,
+      "link": "https://lasna.reactscan.net/tx/0x8c37799e36815f4d36dc4edce6ae9f44399729c863438a44bcf5bb173eecd2c6"
+    },
+    "callback": {
+      "chain": "Base Sepolia",
+      "tx": "0x2da574eff229198843263cce05f261bd6aec7b86b048a279444a94c08c743487",
+      "outcome": "executed",
+      "block": 65301971,
+      "blockTimeMs": 1795982263000,
+      "link": "https://sepolia.basescan.org/tx/0x2da574eff229198843263cce05f261bd6aec7b86b048a279444a94c08c743487"
+    },
+    "latencyMs": {
+      "originToReactive": -1000,
+      "reactiveToCallback": 2000,
+      "originToCallback": 1000
+    },
+    "observedMs": {
+      "sendToOriginReceipt": 1702,
+      "originReceiptToReactiveTx": 1538,
+      "reactiveTxToCallbackTx": 272,
+      "originReceiptToCallbackTx": 1810,
+      "sendToCallbackTx": 3512
+    },
+    "armTx": "https://sepolia.basescan.org/tx/0x7c5fd9dfdfab7362b8bd95cd01ad35ea2122f3b3c75aeb30a76dcdaa9f892112",
+    "mirrorTx": "https://lasna.reactscan.net/tx/0x48de0edbbad87a21b87e304253b7e3697922c0e7f7ac9b20293a4e37cf107376",
+    "recordedAt": "2026-11-29T19:57:43.012Z",
+    "execution": {
+      "sold": "1000000000000000000",
+      "received": "2735483530348874685915",
+      "refunded": "0",
+      "observedPrice": "2750000000000012375000",
+      "originTxHashInEvent": "0xf98728199a370c33c1f0a4c00689bd5d18f6a72bd9aaca2d7e63aa71d89bd19a",
+      "averagePrice": "2735483530348874685915"
+    }
+  },
+  {
+    "scenario": "take-profit",
+    "ruleId": "2",
+    "origin": {
+      "chain": "Unichain Sepolia",
+      "tx": "0x7ff04ac79f2208aeea806960a83104133b10dc09096799f1b8e02f76f0d1c813",
+      "block": 69129856,
+      "blockTimeMs": 1795982284000,
+      "link": "https://sepolia.uniscan.xyz/tx/0x7ff04ac79f2208aeea806960a83104133b10dc09096799f1b8e02f76f0d1c813"
+    },
+    "reactive": {
+      "chain": "Reactive Lasna",
+      "tx": "0xd0fe92eb36e4333f25b0da5be5ff49519fa20244bf0ae53aae7903690c49d36d",
+      "block": 9560558,
+      "blockTimeMs": 1795982283000,
+      "link": "https://lasna.reactscan.net/tx/0xd0fe92eb36e4333f25b0da5be5ff49519fa20244bf0ae53aae7903690c49d36d"
+    },
+    "callback": {
+      "chain": "Base Sepolia",
+      "tx": "0xa4e7d8456d23c7d34b42498edee8aed05369eb52963462447953802e973bd35e",
+      "outcome": "executed",
+      "block": 65302082,
+      "blockTimeMs": 1795982285200,
+      "link": "https://sepolia.basescan.org/tx/0xa4e7d8456d23c7d34b42498edee8aed05369eb52963462447953802e973bd35e"
+    },
+    "latencyMs": {
+      "originToReactive": -1000,
+      "reactiveToCallback": 2200,
+      "originToCallback": 1200
+    },
+    "observedMs": {
+      "sendToOriginReceipt": 1907,
+      "originReceiptToReactiveTx": 1429,
+      "reactiveTxToCallbackTx": -66,
+      "originReceiptToCallbackTx": 1363,
+      "sendToCallbackTx": 3270
+    },
+    "armTx": "https://sepolia.basescan.org/tx/0xf7cae79f8ff6809a80c51c96b6163a37bdf031fb45f3e10e5df1c2d4c04cca26",
+    "mirrorTx": "https://lasna.reactscan.net/tx/0x4997242069ace9386c8ad0eb3287647c40c003e63a2f2e9a66e824526d4ba309",
+    "recordedAt": "2026-11-29T19:58:04.244Z",
+    "execution": {
+      "sold": "1000000000000000000",
+      "received": "3216787739980612102461",
+      "refunded": "0",
+      "observedPrice": "3250000000000017875000",
+      "originTxHashInEvent": "0x7ff04ac79f2208aeea806960a83104133b10dc09096799f1b8e02f76f0d1c813",
+      "averagePrice": "3216787739980612102461"
+    }
+  },
+  {
+    "scenario": "limit-guard: refused below limit",
+    "ruleId": "3",
+    "origin": {
+      "chain": "Unichain Sepolia",
+      "tx": "0x6b3d3acbd57626d455b6ce436082b50ac77af9cb1e06813077eee7f8cb777918",
+      "block": 69129883,
+      "blockTimeMs": 1795982311000,
+      "link": "https://sepolia.uniscan.xyz/tx/0x6b3d3acbd57626d455b6ce436082b50ac77af9cb1e06813077eee7f8cb777918"
+    },
+    "reactive": {
+      "chain": "Reactive Lasna",
+      "tx": "0xf8126c80b555c9a398d4bde4d35029ee07358e0e68e8c4458f6fdd11cf732f8a",
+      "block": 9560583,
+      "blockTimeMs": 1795982310000,
+      "link": "https://lasna.reactscan.net/tx/0xf8126c80b555c9a398d4bde4d35029ee07358e0e68e8c4458f6fdd11cf732f8a"
+    },
+    "callback": {
+      "chain": "Base Sepolia",
+      "tx": "0xd6e710d62df49f373568f916907c5a25afd8aa9dc468e075e39859a3119bcc5d",
+      "outcome": "failed",
+      "block": 65302218,
+      "blockTimeMs": 1795982312400,
+      "link": "https://sepolia.basescan.org/tx/0xd6e710d62df49f373568f916907c5a25afd8aa9dc468e075e39859a3119bcc5d"
+    },
+    "latencyMs": {
+      "originToReactive": -1000,
+      "reactiveToCallback": 2400,
+      "originToCallback": 1400
+    },
+    "observedMs": {
+      "sendToOriginReceipt": 1649,
+      "originReceiptToReactiveTx": 1036,
+      "reactiveTxToCallbackTx": 893,
+      "originReceiptToCallbackTx": 1929,
+      "sendToCallbackTx": 3578
+    },
+    "armTx": "https://sepolia.basescan.org/tx/0x36be54ebef41c3592164a837b9d06c747e6ab1443ff33cc3dbece0f5b16dee4a",
+    "mirrorTx": "https://lasna.reactscan.net/tx/0xe43bfa17820c2f9ca3fc8e6c608f847cab4850a079524960746d53870a7421f2",
+    "recordedAt": "2026-11-29T19:58:31.476Z"
+  },
+  {
+    "scenario": "limit-guard: re-armed and sold",
+    "ruleId": "3",
+    "origin": {
+      "chain": "Unichain Sepolia",
+      "tx": "0x7d0ff1f53eb29cadba3918b58b50b084445f3fa0d5a370b71615539d82c081c4",
+      "block": 69129891,
+      "blockTimeMs": 1795982319000,
+      "link": "https://sepolia.uniscan.xyz/tx/0x7d0ff1f53eb29cadba3918b58b50b084445f3fa0d5a370b71615539d82c081c4"
+    },
+    "reactive": {
+      "chain": "Reactive Lasna",
+      "tx": "0xa5ecf44d68f6d887e7b1136013251a9f5a9afd8e2d5f08cc4ec48700f97f1e8f",
+      "block": 9560591,
+      "blockTimeMs": 1795982318000,
+      "link": "https://lasna.reactscan.net/tx/0xa5ecf44d68f6d887e7b1136013251a9f5a9afd8e2d5f08cc4ec48700f97f1e8f"
+    },
+    "callback": {
+      "chain": "Base Sepolia",
+      "tx": "0xa7580ba33f266589b590c93a65ee81f41b4a1fbf61dda4e7d9cefeb92f76ed22",
+      "outcome": "executed",
+      "block": 65302257,
+      "blockTimeMs": 1795982320200,
+      "link": "https://sepolia.basescan.org/tx/0xa7580ba33f266589b590c93a65ee81f41b4a1fbf61dda4e7d9cefeb92f76ed22"
+    },
+    "latencyMs": {
+      "originToReactive": -1000,
+      "reactiveToCallback": 2200,
+      "originToCallback": 1200
+    },
+    "observedMs": {
+      "sendToOriginReceipt": 1754,
+      "originReceiptToReactiveTx": 1728,
+      "reactiveTxToCallbackTx": 108,
+      "originReceiptToCallbackTx": 1836,
+      "sendToCallbackTx": 3590
+    },
+    "rearmTx": "https://sepolia.basescan.org/tx/0x815de6a51d31025d2b80c8ae9aeed14ad561c922982c8593ecf871b996e4072a",
+    "mirrorTx": "https://lasna.reactscan.net/tx/0xebf594e2c4dfe0e610e837f21493ea2124100690c5c8c5eaed1812f45c891553",
+    "recordedAt": "2026-11-29T19:58:39.272Z",
+    "execution": {
+      "sold": "1000000000000000000",
+      "received": "2568361585304472505457",
+      "refunded": "0",
+      "observedPrice": "2740000000000007781600",
+      "originTxHashInEvent": "0x7d0ff1f53eb29cadba3918b58b50b084445f3fa0d5a370b71615539d82c081c4",
+      "averagePrice": "2568361585304472505457"
+    }
+  },
+  {
+    "scenario": "spoof-guard: destination did not move",
+    "ruleId": "4",
+    "origin": {
+      "chain": "Unichain Sepolia",
+      "tx": "0x49e70c0a2313ad8ae974a140b7d63fe3e33baed6a6f5ea47f5d611ba7f260088",
+      "block": 69129912,
+      "blockTimeMs": 1795982340000,
+      "link": "https://sepolia.uniscan.xyz/tx/0x49e70c0a2313ad8ae974a140b7d63fe3e33baed6a6f5ea47f5d611ba7f260088"
+    },
+    "reactive": {
+      "chain": "Reactive Lasna",
+      "tx": "0xdc2cec2dcbeaa6f1d98f4ae375438f01a3ef49e61cccf3f8bf544733289209eb",
+      "block": 9560611,
+      "blockTimeMs": 1795982339000,
+      "link": "https://lasna.reactscan.net/tx/0xdc2cec2dcbeaa6f1d98f4ae375438f01a3ef49e61cccf3f8bf544733289209eb"
+    },
+    "callback": {
+      "chain": "Base Sepolia",
+      "tx": "0xa4a274c861b37e8fb91986e51f9aba7dfb914e8e689d33c96d46f6e489847643",
+      "outcome": "re-armed",
+      "block": 65302362,
+      "blockTimeMs": 1795982341200,
+      "link": "https://sepolia.basescan.org/tx/0xa4a274c861b37e8fb91986e51f9aba7dfb914e8e689d33c96d46f6e489847643"
+    },
+    "latencyMs": {
+      "originToReactive": -1000,
+      "reactiveToCallback": 2200,
+      "originToCallback": 1200
+    },
+    "observedMs": {
+      "sendToOriginReceipt": 1766,
+      "originReceiptToReactiveTx": 1827,
+      "reactiveTxToCallbackTx": -209,
+      "originReceiptToCallbackTx": 1618,
+      "sendToCallbackTx": 3384
+    },
+    "armTx": "https://sepolia.basescan.org/tx/0x0a9da3f6a517ae970a86e8c0062ca93bc00f5aff27e1ee502e7f5d0e034bbb4f",
+    "remirrorTx": "https://lasna.reactscan.net/tx/0x82fc3102333ce9d865c172987629af783938be3fe6d5a854ce0ad349a95da4c8",
+    "recordedAt": "2026-11-29T19:59:00.999Z",
+    "ignored": {
+      "epoch": 1,
+      "reason": "DestinationNotCrossed"
+    }
+  },
+  {
+    "scenario": "stop-loss",
+    "ruleId": "5",
+    "origin": {
+      "chain": "Unichain Sepolia",
+      "tx": "0x88abb89292401763fb6101e3b10deb1347670288bb7511cecf1190be8a920785",
+      "block": 69129959,
+      "blockTimeMs": 1795982387000,
+      "link": "https://sepolia.uniscan.xyz/tx/0x88abb89292401763fb6101e3b10deb1347670288bb7511cecf1190be8a920785"
+    },
+    "reactive": {
+      "chain": "Reactive Lasna",
+      "tx": "0xd94a30fe3433b310832f4c74b2ce3f8b14fba5908d4ae5f5acc78d254963b2c0",
+      "block": 9560653,
+      "blockTimeMs": 1795982386000,
+      "link": "https://lasna.reactscan.net/tx/0xd94a30fe3433b310832f4c74b2ce3f8b14fba5908d4ae5f5acc78d254963b2c0"
+    },
+    "callback": {
+      "chain": "Base Sepolia",
+      "tx": "0xe65a1e3528eb7c13f766313d37a324bc958b06580802609b9c62fd308a08398e",
+      "outcome": "executed",
+      "block": 65302597,
+      "blockTimeMs": 1795982388200,
+      "link": "https://sepolia.basescan.org/tx/0xe65a1e3528eb7c13f766313d37a324bc958b06580802609b9c62fd308a08398e"
+    },
+    "latencyMs": {
+      "originToReactive": -1000,
+      "reactiveToCallback": 2200,
+      "originToCallback": 1200
+    },
+    "observedMs": {
+      "sendToOriginReceipt": 1776,
+      "originReceiptToReactiveTx": 1681,
+      "reactiveTxToCallbackTx": 118,
+      "originReceiptToCallbackTx": 1799,
+      "sendToCallbackTx": 3575
+    },
+    "armTx": "https://sepolia.basescan.org/tx/0x6e247c93d25f5279c29b2f69ef9bfec400aab4e5e735294f3dfad8e7e7075787",
+    "mirrorTx": "https://lasna.reactscan.net/tx/0x7969eec738481a85f8d75fbc072f5c1334bd1a76e4dcac8505c1fde5858888b9",
+    "recordedAt": "2026-11-29T19:59:47.057Z",
+    "execution": {
+      "sold": "1000000000000000000",
+      "received": "2735483530348874685915",
+      "refunded": "0",
+      "observedPrice": "2750000000000012375000",
+      "originTxHashInEvent": "0x88abb89292401763fb6101e3b10deb1347670288bb7511cecf1190be8a920785",
+      "averagePrice": "2735483530348874685915"
+    }
+  }
+]
