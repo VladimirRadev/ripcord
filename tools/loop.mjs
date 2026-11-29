@@ -344,9 +344,10 @@ const scenarios = {
     await resetMarkets()
     const rule = await createRule('StopLoss', E18, 2_800n * E18, 2_650n * E18)
     console.log(`rule ${rule.ruleId} armed on Base (${EXPLORER.base + rule.tx.hash}), mirrored on Lasna (${EXPLORER.lasna + rule.mirrored.hash})`)
-    const lasnaFrom = await blockNumber('lasna')
     const loop = await fireLoop('spoof-guard: destination did not move', rule.ruleId, 2_750n * E18)
-    const remirrored = await waitLog('lasna', reactive, [T.ruleMirrored, pad32(rule.ruleId)], lasnaFrom)
+    // the re-announced epoch is mirrored after the trigger transaction, so search strictly after it
+    const after = Number(BigInt(loop.triggered.log.blockNumber)) + 1
+    const remirrored = await waitLog('lasna', reactive, [T.ruleMirrored, pad32(rule.ruleId)], after)
     record(loop, { armTx: EXPLORER.base + rule.tx.hash, remirrorTx: EXPLORER.lasna + remirrored.hash })
     console.log(`  re-mirrored on Lasna ${EXPLORER.lasna + remirrored.hash}`)
     await resetMarkets()
