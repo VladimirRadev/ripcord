@@ -8,8 +8,9 @@ import {Kind, DisarmReason} from "../src/interfaces/IRipcordVault.sol";
 import {MockSystem} from "./mocks/MockSystem.sol";
 import {LogBuilder} from "./utils/LogBuilder.sol";
 
-/// @notice Drives the reactive contract with random arm / update / disarm / price events and keeps a plain
-///         model of which rules should be armed. Every requested callback is checked against the model.
+/// @notice Drives the reactive contract with random arm / update / disarm / vault-answer / time / price events and
+///         keeps a plain model of which rules are listed and when they last fired. Every requested callback is
+///         checked against the model.
 contract MirrorHandler is Test, LogBuilder {
     RipcordReactive public immutable rc;
     MockSystem public immutable sys;
@@ -20,17 +21,16 @@ contract MirrorHandler is Test, LogBuilder {
         uint32 epoch;
         Kind kind;
         uint128 trigger;
-        bool armed;
+        bool listed;
+        uint40 firedAt;
     }
 
     mapping(uint256 => Model) public model;
-    mapping(bytes32 => bool) internal _fired;
     uint256 internal _seenCallbacks;
 
     // ghost failure counters (must stay 0)
-    uint256 public badFires; // callback for a rule that was not armed, wrong epoch, or condition false
-    uint256 public doubleFires; // same (rule, epoch) fired twice
-    uint256 public missedFires; // under budget, yet an armed rule whose condition holds was left armed
+    uint256 public badFires; // callback for a rule that was not listed, wrong epoch, condition false, or still pending
+    uint256 public missedFires; // under budget, yet an eligible crossed rule did not fire
     uint256 public priceEvents;
     uint256 public fires;
 
@@ -47,10 +47,17 @@ contract MirrorHandler is Test, LogBuilder {
         Kind kind = takeProfit ? Kind.TakeProfit : Kind.StopLoss;
         uint128 trigger = uint128(bound(triggerSeed, 1_000e18, 5_000e18));
         _react(_armedLog(vault, id, epoch, kind, trigger));
-        m.epoch = epoch;
-        m.kind = kind;
-        m.trigger = trigger;
-        m.armed = true;
+        model[id] = Model({epoch: epoch, kind: kind, trigger: trigger, listed: true, firedAt: 0});
+    }
+
+    /// The vault could not confirm a trigger and re-announces the same rule with a new epoch.
+    function vaultReArms(uint256 idSeed) external {
+        uint256 id = bound(idSeed, 1, IDS);
+        Model storage m = model[id];
+        if (!m.listed || m.firedAt == 0) return;
+        _react(_armedLog(vault, id, m.epoch + 1, m.kind, m.trigger));
+        m.epoch += 1;
+        m.firedAt = 0;
     }
 
     function staleArm(uint256 idSeed, uint256 triggerSeed) external {
@@ -65,7 +72,12 @@ contract MirrorHandler is Test, LogBuilder {
         Model storage m = model[id];
         if (m.epoch == 0) return;
         _react(_disarmedLog(vault, id, m.epoch, DisarmReason(reasonSeed % 3)));
-        m.armed = false;
+        m.listed = false;
+        m.firedAt = 0;
+    }
+
+    function wait(uint256 secondsSeed) external {
+        vm.warp(block.timestamp + bound(secondsSeed, 0, 2 * rc.RETRY_AFTER()));
     }
 
     function price(uint256 priceSeed) external {
@@ -79,12 +91,8 @@ contract MirrorHandler is Test, LogBuilder {
         for (uint256 i = _seenCallbacks; i < n; ++i) {
             (uint256 id, uint32 epoch, uint256 at) = _decode(sys.callbackAt(i).payload);
             Model storage m = model[id];
-            bool holds = m.kind == Kind.StopLoss ? at <= m.trigger : at >= m.trigger;
-            if (!m.armed || m.epoch != epoch || !holds || at != observed) ++badFires;
-            bytes32 key = keccak256(abi.encode(id, epoch));
-            if (_fired[key]) ++doubleFires;
-            _fired[key] = true;
-            m.armed = false;
+            if (!m.listed || m.epoch != epoch || !_holds(m, at) || at != observed || !_eligible(m)) ++badFires;
+            m.firedAt = uint40(block.timestamp);
             ++fires;
         }
         _seenCallbacks = n;
@@ -92,11 +100,19 @@ contract MirrorHandler is Test, LogBuilder {
         if (firedNow < rc.MAX_TRIGGERS_PER_EVENT()) {
             for (uint256 id = 1; id <= IDS; ++id) {
                 Model storage m = model[id];
-                if (!m.armed) continue;
-                bool holds = m.kind == Kind.StopLoss ? observed <= m.trigger : observed >= m.trigger;
-                if (holds) ++missedFires;
+                if (m.listed && _holds(m, observed) && _eligible(m)) ++missedFires;
             }
         }
+    }
+
+    function _holds(Model storage m, uint256 at) internal view returns (bool) {
+        return m.kind == Kind.StopLoss ? at <= m.trigger : at >= m.trigger;
+    }
+
+    /// Not fired yet for this epoch, or the vault's answer is overdue. A rule that fired in this very
+    /// transaction has firedAt == now and is therefore not eligible.
+    function _eligible(Model storage m) internal view returns (bool) {
+        return m.firedAt == 0 || block.timestamp >= uint256(m.firedAt) + rc.RETRY_AFTER();
     }
 
     function _react(IReactive.LogRecord memory r) internal {
@@ -131,31 +147,28 @@ contract RipcordReactiveInvariantTest is Test, LogBuilder {
         assertEq(handler.badFires(), 0);
     }
 
-    function invariant_noRuleFiresTwicePerEpoch() public view {
-        assertEq(handler.doubleFires(), 0);
-    }
-
-    function invariant_noCrossedRuleIsLeftBehind() public view {
+    function invariant_noEligibleRuleIsLeftBehind() public view {
         assertEq(handler.missedFires(), 0);
     }
 
     function invariant_mirrorMatchesTheModel() public view {
-        uint256 armed;
+        uint256 listed;
         uint256 highest;
         uint256 lowest = type(uint256).max;
         for (uint256 id = 1; id <= handler.IDS(); ++id) {
-            (uint32 epoch, Kind kind, uint128 trigger, bool on) = handler.model(id);
-            (uint128 rTrigger, uint32 rEpoch, Kind rKind, bool rArmed,) = rc.rules(id);
-            assertEq(rArmed, on, "armed flag");
+            (uint32 epoch, Kind kind, uint128 trigger, bool on, uint40 firedAt) = handler.model(id);
+            (uint128 rTrigger, uint32 rEpoch, Kind rKind, bool rListed,, uint40 rFiredAt) = rc.rules(id);
+            assertEq(rListed, on, "listed flag");
             if (epoch > 0) assertEq(rEpoch, epoch, "epoch");
             if (!on) continue;
-            ++armed;
+            ++listed;
             assertEq(rTrigger, trigger);
             assertEq(uint8(rKind), uint8(kind));
+            assertEq(rFiredAt, firedAt, "pending since");
             if (kind == Kind.StopLoss && trigger > highest) highest = trigger;
             if (kind == Kind.TakeProfit && trigger < lowest) lowest = trigger;
         }
-        assertEq(rc.activeCount(), armed, "active count");
+        assertEq(rc.activeCount(), listed, "active count");
         assertEq(rc.highestStop(), highest, "highest stop cache");
         assertEq(rc.lowestTakeProfit(), lowest, "lowest take-profit cache");
     }
@@ -164,8 +177,8 @@ contract RipcordReactiveInvariantTest is Test, LogBuilder {
         for (uint256 k; k < 2; ++k) {
             uint256[] memory ids = rc.activeRuleIds(Kind(k));
             for (uint256 i; i < ids.length; ++i) {
-                (,, Kind kind, bool armed, uint16 slot) = rc.rules(ids[i]);
-                assertTrue(armed);
+                (,, Kind kind, bool listed, uint16 slot,) = rc.rules(ids[i]);
+                assertTrue(listed);
                 assertEq(uint8(kind), k);
                 assertEq(slot, i + 1);
             }

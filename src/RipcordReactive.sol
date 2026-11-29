@@ -17,6 +17,9 @@ import {PriceMath} from "./libraries/PriceMath.sol";
 ///         talk to the vault; this contract keeps a mirror of the armed rules by following those events.
 ///      The hot path (a swap that crosses no trigger) is O(1): the contract caches the highest stop-loss trigger
 ///      and the lowest take-profit trigger and only walks the rule lists when the price crosses one of them.
+///      A fired rule stays listed as *pending* until the vault answers: `RuleDisarmed` (sold, failed, cancelled)
+///      removes it, `RuleArmed` with a new epoch (the vault could not confirm the trigger) re-arms it. If no
+///      answer arrives within `RETRY_AFTER` seconds (a lost callback), the next crossing fires it again.
 contract RipcordReactive is AbstractReactive {
     // ------------------------------------------------------------------ constants
 
@@ -32,9 +35,11 @@ contract RipcordReactive is AbstractReactive {
     /// @notice Same bound as the vault enforces, so the mirror can always hold every armed rule.
     uint256 public constant MAX_ACTIVE_RULES = 64;
     /// @notice Callbacks requested per reactive transaction; keeps `react()` well below the 900k gas cap even
-    ///         with a full mirror (worst case measured in RipcordReactiveGasTest). Rules beyond the cap stay armed
-    ///         and fire on the next swap.
+    ///         with a full mirror (worst case measured in RipcordReactiveGasTest). Crossed rules beyond the cap stay
+    ///         armed and fire on the next swap that still crosses their trigger.
     uint256 public constant MAX_TRIGGERS_PER_EVENT = 6;
+    /// @notice Seconds (Reactive Network time) a fired rule waits for the vault's answer before it may fire again.
+    uint256 public constant RETRY_AFTER = 60;
 
     // ------------------------------------------------------------------ configuration
 
@@ -54,17 +59,18 @@ contract RipcordReactive is AbstractReactive {
         uint128 trigger;
         uint32 epoch;
         Kind kind;
-        bool armed;
+        bool listed; // armed, or fired and waiting for the vault's answer
         uint16 slot; // index + 1 inside the list for its kind; 0 = not listed
+        uint40 firedAt; // Reactive Network timestamp of the last trigger for this epoch; 0 = not fired
     }
 
     mapping(uint256 ruleId => MirroredRule) public rules;
     uint256[] internal _stopIds;
     uint256[] internal _takeProfitIds;
 
-    /// @notice Highest trigger among armed stop-loss rules (0 when none). A price above it fires no stop-loss.
+    /// @notice Highest trigger among listed stop-loss rules (0 when none). A price above it fires no stop-loss.
     uint256 public highestStop;
-    /// @notice Lowest trigger among armed take-profit rules (max when none). A price below it fires no take-profit.
+    /// @notice Lowest trigger among listed take-profit rules (max when none). A price below it fires nothing.
     uint256 public lowestTakeProfit = type(uint256).max;
 
     /// @notice Last observed base price (quote per base, 1e18) and the origin block it came from.
@@ -171,30 +177,22 @@ contract RipcordReactive is AbstractReactive {
         if (price > highestStop && price < lowestTakeProfit) return;
 
         uint256 budget = MAX_TRIGGERS_PER_EVENT;
-        if (price <= highestStop) {
-            budget = _fire(_stopIds, price, originBlock, originTxHash, budget);
-            highestStop = _extreme(_stopIds, true);
-        }
-        if (price >= lowestTakeProfit && budget > 0) {
-            _fire(_takeProfitIds, price, originBlock, originTxHash, budget);
-            lowestTakeProfit = _extreme(_takeProfitIds, false);
-        }
+        if (price <= highestStop) budget = _fire(_stopIds, price, originBlock, originTxHash, budget);
+        if (price >= lowestTakeProfit && budget > 0) _fire(_takeProfitIds, price, originBlock, originTxHash, budget);
     }
 
-    /// @dev Walks the list backwards so swap-and-pop removal never skips an unvisited rule.
     function _fire(uint256[] storage ids, uint256 price, uint256 originBlock, uint256 originTxHash, uint256 budget)
         internal
         returns (uint256)
     {
-        for (uint256 i = ids.length; i > 0 && budget > 0;) {
-            --i;
+        for (uint256 i; i < ids.length && budget > 0; ++i) {
             uint256 id = ids[i];
             MirroredRule storage r = rules[id];
             bool crossed = r.kind == Kind.StopLoss ? price <= r.trigger : price >= r.trigger;
             if (!crossed) continue;
+            if (r.firedAt != 0 && block.timestamp < r.firedAt + RETRY_AFTER) continue; // awaiting the vault
 
-            _unlist(ids, r);
-            r.armed = false;
+            r.firedAt = uint40(block.timestamp);
             --budget;
 
             emit RuleTriggered(id, r.epoch, r.kind, r.trigger, price, originBlock, originTxHash);
@@ -221,17 +219,18 @@ contract RipcordReactive is AbstractReactive {
         MirroredRule storage r = rules[id];
         if (epoch <= r.epoch) return; // stale or duplicate notification
 
-        if (r.armed) _remove(r);
+        if (r.listed) _remove(r);
         r.epoch = epoch;
         r.kind = kind;
         r.trigger = trigger;
+        r.firedAt = 0;
 
         if (activeCount() >= MAX_ACTIVE_RULES) {
             emit MirrorFull(id);
             return;
         }
 
-        r.armed = true;
+        r.listed = true;
         if (kind == Kind.StopLoss) {
             _stopIds.push(id);
             // forge-lint: disable-next-line(unsafe-typecast) length <= MAX_ACTIVE_RULES (64)
@@ -250,7 +249,7 @@ contract RipcordReactive is AbstractReactive {
         MirroredRule storage r = rules[id];
         if (epoch < r.epoch) return; // the rule was re-armed after this notification was emitted
         r.epoch = epoch;
-        if (!r.armed) return;
+        if (!r.listed) return;
         _remove(r);
         emit RuleUnmirrored(id, epoch);
     }
@@ -259,7 +258,8 @@ contract RipcordReactive is AbstractReactive {
         bool isStop = r.kind == Kind.StopLoss;
         uint256[] storage ids = isStop ? _stopIds : _takeProfitIds;
         _unlist(ids, r);
-        r.armed = false;
+        r.listed = false;
+        r.firedAt = 0;
         if (isStop) {
             if (r.trigger == highestStop) highestStop = _extreme(ids, true);
         } else {

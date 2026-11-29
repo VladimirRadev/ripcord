@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.29;
 
-import {Test} from "forge-std/Test.sol";
+import {Test, Vm} from "forge-std/Test.sol";
 import {IReactive} from "@reactive/src/interfaces/IReactive.sol";
 import {ISystemContract} from "@reactive/src/interfaces/ISystemContract.sol";
 import {AbstractPayer} from "@reactive/src/base/AbstractPayer.sol";
@@ -117,7 +117,7 @@ contract RipcordReactiveTest is Test, LogBuilder {
 
     function test_armedLog_mirrorsTheRule() public {
         _arm(7, 1, Kind.StopLoss, 2_800e18);
-        (uint128 trigger, uint32 epoch, Kind kind, bool armed,) = rc.rules(7);
+        (uint128 trigger, uint32 epoch, Kind kind, bool armed,,) = rc.rules(7);
         assertEq(trigger, 2_800e18);
         assertEq(epoch, 1);
         assertEq(uint8(kind), uint8(Kind.StopLoss));
@@ -129,7 +129,7 @@ contract RipcordReactiveTest is Test, LogBuilder {
     function test_armedLog_withNewEpochMovesTheTrigger() public {
         _arm(7, 1, Kind.StopLoss, 2_800e18);
         _arm(7, 2, Kind.StopLoss, 2_500e18);
-        (uint128 trigger, uint32 epoch,,,) = rc.rules(7);
+        (uint128 trigger, uint32 epoch,,,,) = rc.rules(7);
         assertEq(trigger, 2_500e18);
         assertEq(epoch, 2);
         assertEq(rc.highestStop(), 2_500e18);
@@ -140,7 +140,7 @@ contract RipcordReactiveTest is Test, LogBuilder {
         _arm(7, 2, Kind.StopLoss, 2_500e18);
         _arm(7, 1, Kind.StopLoss, 2_900e18); // older epoch arrives late
         _arm(7, 2, Kind.StopLoss, 2_900e18); // duplicate epoch
-        (uint128 trigger, uint32 epoch,,,) = rc.rules(7);
+        (uint128 trigger, uint32 epoch,,,,) = rc.rules(7);
         assertEq(trigger, 2_500e18);
         assertEq(epoch, 2);
     }
@@ -149,7 +149,7 @@ contract RipcordReactiveTest is Test, LogBuilder {
         _arm(7, 1, Kind.StopLoss, 2_800e18);
         _arm(8, 1, Kind.StopLoss, 2_600e18);
         _react(_disarmedLog(VAULT, 7, 1, DisarmReason.Cancelled));
-        (,,, bool armed,) = rc.rules(7);
+        (,,, bool armed,,) = rc.rules(7);
         assertFalse(armed);
         assertEq(rc.highestStop(), 2_600e18, "cache recomputed after removing the top rule");
         _price(2_700e18);
@@ -160,7 +160,7 @@ contract RipcordReactiveTest is Test, LogBuilder {
         _arm(7, 1, Kind.StopLoss, 2_800e18);
         _arm(7, 2, Kind.StopLoss, 2_800e18);
         _react(_disarmedLog(VAULT, 7, 1, DisarmReason.Failed));
-        (,,, bool armed,) = rc.rules(7);
+        (,,, bool armed,,) = rc.rules(7);
         assertTrue(armed);
     }
 
@@ -203,10 +203,46 @@ contract RipcordReactiveTest is Test, LogBuilder {
         assertEq(cb.recipient, VAULT);
         assertEq(cb.gasLimit, rc.CALLBACK_GAS_LIMIT());
 
-        (,,, bool armed,) = rc.rules(1);
-        assertFalse(armed, "one-shot");
+        (,,, bool listed,, uint40 firedAt) = rc.rules(1);
+        assertTrue(listed, "stays listed until the vault answers");
+        assertEq(firedAt, block.timestamp);
         _price(2_600e18);
-        assertEq(sys.callbackCount(), 1, "a fired rule does not fire again");
+        assertEq(sys.callbackCount(), 1, "a pending rule does not fire again");
+    }
+
+    function test_vaultAnswerDisarmed_removesThePendingRule() public {
+        _arm(1, 1, Kind.StopLoss, 2_800e18);
+        _price(2_700e18);
+        _react(_disarmedLog(VAULT, 1, 1, DisarmReason.Executed));
+        assertEq(rc.activeCount(), 0);
+        assertEq(rc.highestStop(), 0);
+        vm.warp(block.timestamp + 1 days);
+        _price(2_600e18);
+        assertEq(sys.callbackCount(), 1, "an executed rule never fires again");
+    }
+
+    function test_vaultAnswerReArmed_firesAgainOnTheNextCrossing() public {
+        _arm(1, 1, Kind.StopLoss, 2_800e18);
+        _price(2_700e18); // fires epoch 1
+        _arm(1, 2, Kind.StopLoss, 2_800e18); // vault could not confirm on its pool: re-armed as epoch 2
+        _price(2_750e18);
+        assertEq(sys.callbackCount(), 2, "no wait: the vault answered");
+        (, uint32 epoch,,) = _decodeCallback(1);
+        assertEq(epoch, 2);
+    }
+
+    function test_lostCallback_isRetriedAfterTimeout() public {
+        _arm(1, 1, Kind.StopLoss, 2_800e18);
+        _price(2_700e18); // fires; the callback never arrives, so the vault never answers
+        vm.warp(block.timestamp + rc.RETRY_AFTER() - 1);
+        _price(2_650e18);
+        assertEq(sys.callbackCount(), 1, "still waiting for the answer");
+        vm.warp(block.timestamp + 1);
+        _price(2_650e18);
+        assertEq(sys.callbackCount(), 2, "retried with the same epoch");
+        (uint256 ruleId, uint32 epoch,,) = _decodeCallback(1);
+        assertEq(ruleId, 1);
+        assertEq(epoch, 1);
     }
 
     function test_takeProfit_firesWhenPriceRisesToTrigger() public {
@@ -215,6 +251,7 @@ contract RipcordReactiveTest is Test, LogBuilder {
         assertEq(sys.callbackCount(), 0);
         _price(3_600e18);
         assertEq(sys.callbackCount(), 1);
+        _react(_disarmedLog(VAULT, 1, 1, DisarmReason.Executed));
         assertEq(rc.lowestTakeProfit(), type(uint256).max, "no take-profit left");
     }
 
@@ -226,7 +263,7 @@ contract RipcordReactiveTest is Test, LogBuilder {
         assertEq(sys.callbackCount(), 1);
         (uint256 ruleId,,,) = _decodeCallback(0);
         assertEq(ruleId, 1);
-        assertEq(rc.highestStop(), 2_500e18);
+        assertEq(rc.highestStop(), 2_800e18, "the fired rule is pending, still listed");
         assertEq(rc.lowestTakeProfit(), 3_500e18);
     }
 
@@ -241,18 +278,27 @@ contract RipcordReactiveTest is Test, LogBuilder {
         assertEq(epoch, 2);
     }
 
-    function test_triggersPerEventAreCapped_restFireOnNextEvent() public {
+    function test_triggersPerEventAreCapped_restFireOnTheNextCrossingSwap() public {
         uint256 cap = rc.MAX_TRIGGERS_PER_EVENT();
         for (uint256 i = 1; i <= cap + 2; ++i) {
             _arm(i, 1, Kind.StopLoss, 2_800e18);
         }
         _price(2_700e18);
         assertEq(sys.callbackCount(), cap);
-        assertEq(rc.activeCount(), 2);
-        assertEq(rc.highestStop(), 2_800e18);
+        _price(2_690e18); // a later swap, still below the trigger
+        assertEq(sys.callbackCount(), cap + 2, "the two leftovers fire, the pending six do not repeat");
+    }
+
+    function test_triggersPerEventAreCapped_leftoversWaitIfThePriceRecovers() public {
+        uint256 cap = rc.MAX_TRIGGERS_PER_EVENT();
+        for (uint256 i = 1; i <= cap + 2; ++i) {
+            _arm(i, 1, Kind.StopLoss, 2_800e18);
+        }
         _price(2_700e18);
-        assertEq(sys.callbackCount(), cap + 2);
-        assertEq(rc.activeCount(), 0);
+        _price(2_900e18); // recovered: the leftovers stay armed, they did not fire
+        assertEq(sys.callbackCount(), cap);
+        _price(2_790e18);
+        assertEq(sys.callbackCount(), cap + 2, "they fire on the next crossing");
     }
 
     function test_swapsFromAnotherPoolChainOrManagerAreIgnored() public {
@@ -310,23 +356,35 @@ contract LeanSystem {
 }
 
 contract RipcordReactiveGasTest is Test, LogBuilder {
-    /// Worst case for one reactive transaction: a full mirror (64 rules) where every rule crosses at once.
-    /// Must stay inside Reactive Network's 900 000 gas cap for react(), with room to spare.
+    /// Worst case for one reactive transaction: a full mirror (64 rules) where the walk has to visit every rule
+    /// and the per-event cap of callbacks is spent on the last ones. Lasna adds ~42k gas of system overhead on
+    /// top of what is measured here; the total must stay inside the 900 000 gas cap for react().
     function test_worstCaseReactFitsTheGasCap() public {
         vm.etch(SYSTEM_ADDR, address(new LeanSystem()).code);
         RipcordReactive rc = new RipcordReactive(ORIGIN_CHAIN, POOL_MANAGER, POOL_ID, true, DEST_CHAIN);
         rc.bindVault(address(0xBEEF));
         vm.startPrank(SYSTEM_ADDR);
-        for (uint256 i = 1; i <= rc.MAX_ACTIVE_RULES(); ++i) {
-            rc.react(_armedLog(address(0xBEEF), i, 1, Kind.StopLoss, uint128(2_800e18 + i)));
+        uint256 max = rc.MAX_ACTIVE_RULES();
+        uint256 cap = rc.MAX_TRIGGERS_PER_EVENT();
+        for (uint256 i = 1; i <= max; ++i) {
+            // the first rules sit far below the crash price, only the last `cap` cross it
+            uint128 trigger = i <= max - cap ? uint128(1_000e18 + i) : uint128(2_800e18 + i);
+            rc.react(_armedLog(address(0xBEEF), i, 1, Kind.StopLoss, trigger));
         }
         IReactive.LogRecord memory crash = _swapLogForPrice(2_000e18, true);
         vm.cool(address(rc)); // storage is cold in a fresh reactive transaction
+        vm.recordLogs();
         uint256 g = gasleft();
         rc.react(crash);
         uint256 used = g - gasleft();
         vm.stopPrank();
         emit log_named_uint("worst-case react gas", used);
+        Vm.Log[] memory logs = vm.getRecordedLogs();
+        uint256 requests;
+        for (uint256 i; i < logs.length; ++i) {
+            if (logs[i].emitter == SYSTEM_ADDR) ++requests;
+        }
+        assertEq(requests, cap, "the last rules fired");
         assertLt(used, 700_000);
     }
 
