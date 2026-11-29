@@ -3,8 +3,9 @@
 #   1. origin market  (Unichain Sepolia): rcETH/rcUSD tokens + Uniswap v4 pool the reactive contract watches
 #   2. destination market (Base Sepolia): rcETH/rcUSD tokens + Uniswap v4 pool the vault sells into
 #   3. RipcordReactive on Reactive Lasna, subscribed to the origin pool's Swap events
-#   4. RipcordVault on Base Sepolia, authorising that reactive contract
-#   5. bindVault on Lasna, which subscribes the reactive contract to the vault's rule events
+#   4. bindVault on Lasna with the vault's precomputed address, so the reactive contract is subscribed to the
+#      vault's rule events before the vault exists (no rule can be created unwatched)
+#   5. RipcordVault on Base Sepolia, authorising that reactive contract (checked against the precomputed address)
 # Requires: PK (testnet deployer key) and the four RPC URLs below in the environment.
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -42,15 +43,23 @@ fi
 REACTIVE=$(json "$D/lasna.reactive.json" reactive)
 
 if [ ! -f "$D/base-sepolia.vault.json" ]; then
+  ME=$(cast wallet address --private-key "$PK")
+  NONCE=$(cast nonce "$ME" --rpc-url "$BASE_SEPOLIA_RPC")
+  PREDICTED=$(cast compute-address "$ME" --nonce "$NONCE" | awk '{print $NF}')
+  BOUND=$(cast call "$REACTIVE" 'vault()(address)' --rpc-url "$LASNA_RPC")
+  if [ "$BOUND" = "0x0000000000000000000000000000000000000000" ]; then
+    cast send "$REACTIVE" 'bindVault(address)' "$PREDICTED" --rpc-url "$LASNA_RPC" --private-key "$PK" >/dev/null
+    BOUND=$PREDICTED
+  fi
+  [ "$(cast to-check-sum-address "$BOUND")" = "$(cast to-check-sum-address "$PREDICTED")" ] ||
+    { echo "reactive is bound to $BOUND but the next vault would be $PREDICTED" >&2; exit 1; }
   DEST_MARKET=$D/base-sepolia.market.json REACTIVE=$REACTIVE CALLBACK_PROXY=$BASE_CALLBACK_PROXY \
     VAULT_OUT=$D/base-sepolia.vault.json \
     forge script script/DeployVault.s.sol --rpc-url "$BASE_SEPOLIA_RPC" --private-key "$PK" --broadcast --slow
+  [ "$(cast to-check-sum-address "$(json "$D/base-sepolia.vault.json" vault)")" = "$(cast to-check-sum-address "$PREDICTED")" ] ||
+    { echo "vault landed at an unexpected address" >&2; exit 1; }
 fi
 VAULT=$(json "$D/base-sepolia.vault.json" vault)
-
-if [ "$(cast call "$REACTIVE" 'vault()(address)' --rpc-url "$LASNA_RPC")" = "0x0000000000000000000000000000000000000000" ]; then
-  cast send "$REACTIVE" 'bindVault(address)' "$VAULT" --rpc-url "$LASNA_RPC" --private-key "$PK"
-fi
 
 echo "reactive (Lasna)      $REACTIVE"
 echo "vault (Base Sepolia)  $VAULT"
