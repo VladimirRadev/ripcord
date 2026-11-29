@@ -8,7 +8,7 @@
 //   Reactive Lasna RipcordReactive.react   -> RuleTriggered + callback request
 //   Base Sepolia  vault.executeRule        -> RuleExecuted / ExecutionFailed (destination callback)
 //
-// Usage:  PK=<testnet key> DEPLOYER=<its address> SAFE=<recipient> node tools/loop.mjs <stop-loss|take-profit|limit-guard>
+// Usage:  PK=<testnet key> DEPLOYER=<its address> SAFE=<recipient> node tools/loop.mjs <stop-loss|take-profit|limit-guard|spoof-guard>
 //         node tools/loop.mjs status | summary
 // Output: appends a record per loop to deployments/loops.json and prints explorer links.
 import { execFileSync } from 'node:child_process'
@@ -58,6 +58,7 @@ const T = {
   ruleTriggered: topic('RuleTriggered(uint256,uint32,uint8,uint128,uint256,uint256,uint256)'),
   ruleExecuted: topic('RuleExecuted(uint256,uint32,uint256,uint256,uint256,uint256,uint256,uint256)'),
   executionFailed: topic('ExecutionFailed(uint256,uint32,bytes)'),
+  callbackIgnored: topic('CallbackIgnored(uint256,uint32,uint8)'),
   priceObserved: topic('PriceObserved(uint256,uint256)'),
 }
 
@@ -222,6 +223,7 @@ async function fireLoop(label, ruleId, originTarget) {
   const callbackP = waitAny('base', vault, [
     ['executed', [T.ruleExecuted, pad32(ruleId)]],
     ['failed', [T.executionFailed, pad32(ruleId)]],
+    ['re-armed', [T.callbackIgnored, pad32(ruleId)]],
   ], baseFrom)
   const originTx = await movePrice('uni', origin, originTarget)
   const [triggered, callback] = await Promise.all([triggeredP, callbackP])
@@ -258,6 +260,10 @@ function record(loop, extra = {}) {
     ...extra,
     recordedAt: new Date().toISOString(),
   }
+  if (loop.callback.label === 're-armed') {
+    const w = loop.callback.log.data.slice(2).match(/.{64}/g).map((x) => BigInt('0x' + x))
+    out.ignored = { epoch: Number(w[0]), reason: ['NotArmedOrStale', 'OriginNotCrossed', 'DestinationNotCrossed'][Number(w[1])] }
+  }
   if (loop.callback.label === 'executed') {
     const e = decodeExecuted(loop.callback.log)
     out.execution = { sold: e.sold.toString(), received: e.received.toString(), refunded: e.refunded.toString(), observedPrice: e.observedPrice.toString(), originTxHashInEvent: e.originTxHash, averagePrice: e.sold > 0n ? (e.received * E18 / e.sold).toString() : '0' }
@@ -274,6 +280,7 @@ function record(loop, extra = {}) {
   console.log(`  callback ${out.callback.link}`)
   console.log(`  block timestamps: origin->callback ${out.latencyMs.originToCallback} ms`)
   console.log(`  observed: origin receipt -> reactive tx ${out.observedMs.originReceiptToReactiveTx} ms -> callback tx ${out.observedMs.reactiveTxToCallbackTx} ms (total ${out.observedMs.originReceiptToCallbackTx} ms; from send ${out.observedMs.sendToCallbackTx} ms)`)
+  if (out.ignored) console.log(`  vault: ${out.ignored.reason}, nothing sold, rule re-armed`)
   if (out.execution) console.log(`  sold ${fmt(out.execution.sold)} rcETH for ${fmt(out.execution.received)} rcUSD (avg ${fmt(out.execution.averagePrice)}), refunded ${fmt(out.execution.refunded)}`)
   return out
 }
@@ -299,9 +306,9 @@ const scenarios = {
   // Stop-loss: the market drops on both chains; the origin pool crossing 2 800 sells 1 rcETH on Base.
   async 'stop-loss'() {
     await resetMarkets()
-    const rule = await createRule('StopLoss', E18, 2_800n * E18, 2_700n * E18)
+    const rule = await createRule('StopLoss', E18, 2_800n * E18, 2_650n * E18)
     console.log(`rule ${rule.ruleId} armed on Base (${EXPLORER.base + rule.tx.hash}), mirrored on Lasna (${EXPLORER.lasna + rule.mirrored.hash})`)
-    await movePrice('base', dest, 2_760n * E18) // destination market follows the move (no trigger: not watched)
+    await movePrice('base', dest, 2_770n * E18) // destination market follows the move (no trigger: not watched)
     const loop = await fireLoop('stop-loss', rule.ruleId, 2_750n * E18)
     record(loop, { armTx: EXPLORER.base + rule.tx.hash, mirrorTx: EXPLORER.lasna + rule.mirrored.hash })
     await resetMarkets()
@@ -331,6 +338,21 @@ const scenarios = {
     record(sold, { rearmTx: EXPLORER.base + re.tx.hash, mirrorTx: EXPLORER.lasna + re.mirrored.hash })
     await resetMarkets()
   },
+  // Spoof guard: only the origin pool moves (what a swap-and-swap-back manipulation looks like). The vault sees
+  // that its own pool never crossed 2 800, sells nothing and re-arms the rule; Reactive re-mirrors it.
+  async 'spoof-guard'() {
+    await resetMarkets()
+    const rule = await createRule('StopLoss', E18, 2_800n * E18, 2_650n * E18)
+    console.log(`rule ${rule.ruleId} armed on Base (${EXPLORER.base + rule.tx.hash}), mirrored on Lasna (${EXPLORER.lasna + rule.mirrored.hash})`)
+    const lasnaFrom = await blockNumber('lasna')
+    const loop = await fireLoop('spoof-guard: destination did not move', rule.ruleId, 2_750n * E18)
+    const remirrored = await waitLog('lasna', reactive, [T.ruleMirrored, pad32(rule.ruleId)], lasnaFrom)
+    record(loop, { armTx: EXPLORER.base + rule.tx.hash, remirrorTx: EXPLORER.lasna + remirrored.hash })
+    console.log(`  re-mirrored on Lasna ${EXPLORER.lasna + remirrored.hash}`)
+    await resetMarkets()
+    const c = await sendTx('base', vault, 'cancelRule(uint256)', [rule.ruleId.toString()])
+    console.log(`  owner withdrew the escrow ${EXPLORER.base + c.hash}`)
+  },
   async status() {
     await status()
   },
@@ -343,7 +365,7 @@ const scenarios = {
     console.log('|---|---|---|---|---|---|---|')
     all.forEach((r, i) => {
       const o = r.observedMs?.originReceiptToCallbackTx
-      console.log(`| ${i + 1} | ${r.scenario} | [${short(r.origin.tx)}](${r.origin.link}) | [${short(r.reactive.tx)}](${r.reactive.link}) | [${short(r.callback.tx)}](${r.callback.link}) | ${r.callback.outcome}${r.execution ? ` (${fmt(r.execution.sold)} rcETH → ${fmt(r.execution.received)} rcUSD)` : ''} | ${(r.latencyMs.originToCallback / 1000).toFixed(1)} s by block time${o ? `, ${(o / 1000).toFixed(1)} s observed` : ''} |`)
+      console.log(`| ${i + 1} | ${r.scenario} | [${short(r.origin.tx)}](${r.origin.link}) | [${short(r.reactive.tx)}](${r.reactive.link}) | [${short(r.callback.tx)}](${r.callback.link}) | ${r.callback.outcome}${r.execution ? ` (${fmt(r.execution.sold)} rcETH → ${fmt(r.execution.received)} rcUSD)` : ''}${r.ignored ? ` (${r.ignored.reason})` : ''} | ${(r.latencyMs.originToCallback / 1000).toFixed(1)} s by block time${o ? `, ${(o / 1000).toFixed(1)} s observed` : ''} |`)
     })
   },
 }
