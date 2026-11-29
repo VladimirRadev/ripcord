@@ -180,8 +180,9 @@ falling market is the difference between the trigger price and a much worse one.
   to be past the trigger when the callback lands (about one second later, in another transaction on another chain),
   and it never sells below the limit after fees. To force a sale an attacker has to hold the destination pool's price
   past the trigger against arbitrage, and even then the owner gets at least the limit price.
-- **Lost callbacks.** A fired rule stays pending in the mirror until the vault answers; without an answer it is
-  retried after 60 seconds, so a dropped callback cannot leave a rule armed in the vault but unwatched.
+- **Lost callbacks.** A fired rule stays pending in the mirror until the vault answers; without an answer within
+  60 seconds, the next crossing swap fires it again, so a dropped callback cannot leave a rule armed in the vault but
+  unwatched.
 - **Shared capacity.** At most 64 rules are armed at once (the reactive mirror has the same bound), at most 8 per
   owner, and every rule needs a minimum escrow (`minAmount`, 0.01 rcETH in the demo), so filling the slots is not
   free. With open-mint test tokens it is still cheap; a mainnet deployment would add a small creation fee.
