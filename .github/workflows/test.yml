@@ -31,5 +31,7 @@ jobs:
       - name: Run Forge build
         run: forge build --sizes
 
-      - name: Run Forge tests
+      - name: Run Forge tests (offline + fork tests against the real Uniswap v4 on Base Sepolia)
         run: forge test -vvv
+        env:
+          BASE_SEPOLIA_RPC_URL: https://sepolia.base.org
