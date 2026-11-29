@@ -1,0 +1,13 @@
+{
+  "base": "0xF2c95A4FDB426F3451DC23c95647336BBBE141E0",
+  "baseIsToken0": false,
+  "chainId": 1301,
+  "currency0": "0x6F7e7ca0EC07d6660df5eDEa678e456b2d08Ba8F",
+  "currency1": "0xF2c95A4FDB426F3451DC23c95647336BBBE141E0",
+  "fee": 3000,
+  "initialPrice": "3000000000000000000000",
+  "poolId": "0xf9cb6bb2945e62dcf075457f71a7d43cf28ee63a0331e8582498bdaadb669282",
+  "poolManager": "0x00B036B58a818B1BC34d502D3fE730Db729e62AC",
+  "quote": "0x6F7e7ca0EC07d6660df5eDEa678e456b2d08Ba8F",
+  "tickSpacing": 60
+}
