@@ -8,7 +8,8 @@
 //   Reactive Lasna RipcordReactive.react   -> RuleTriggered + callback request
 //   Base Sepolia  vault.executeRule        -> RuleExecuted / ExecutionFailed (destination callback)
 //
-// Usage:  PK=<testnet key> SAFE=<recipient> node tools/loop.mjs <stop-loss|take-profit|limit-guard|status>
+// Usage:  PK=<testnet key> DEPLOYER=<its address> SAFE=<recipient> node tools/loop.mjs <stop-loss|take-profit|limit-guard>
+//         node tools/loop.mjs status | summary
 // Output: appends a record per loop to deployments/loops.json and prints explorer links.
 import { execFileSync } from 'node:child_process'
 import { readFileSync, writeFileSync, existsSync } from 'node:fs'
@@ -333,6 +334,18 @@ const scenarios = {
   async status() {
     await status()
   },
+  // Markdown table of every recorded loop (for the README).
+  async summary() {
+    const file = join(D, 'loops.json')
+    const all = existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : []
+    const short = (h) => `${h.slice(0, 10)}…`
+    console.log('| # | Scenario | Origin swap (Unichain Sepolia) | Reactive tx (Lasna) | Callback (Base Sepolia) | Outcome | Origin → callback |')
+    console.log('|---|---|---|---|---|---|---|')
+    all.forEach((r, i) => {
+      const o = r.observedMs?.originReceiptToCallbackTx
+      console.log(`| ${i + 1} | ${r.scenario} | [${short(r.origin.tx)}](${r.origin.link}) | [${short(r.reactive.tx)}](${r.reactive.link}) | [${short(r.callback.tx)}](${r.callback.link}) | ${r.callback.outcome}${r.execution ? ` (${fmt(r.execution.sold)} rcETH → ${fmt(r.execution.received)} rcUSD)` : ''} | ${(r.latencyMs.originToCallback / 1000).toFixed(1)} s by block time${o ? `, ${(o / 1000).toFixed(1)} s observed` : ''} |`)
+    })
+  },
 }
 
 const name = process.argv[2]
@@ -340,7 +353,7 @@ if (!scenarios[name]) {
   console.error(`usage: node tools/loop.mjs <${Object.keys(scenarios).join('|')}>`)
   process.exit(2)
 }
-if (name !== 'status') {
+if (name !== 'status' && name !== 'summary') {
   if (!PK || !SAFE || !ME) {
     console.error('set PK (testnet key), DEPLOYER (its address) and SAFE (recipient address)')
     process.exit(2)
