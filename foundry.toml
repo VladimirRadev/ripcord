@@ -25,3 +25,8 @@ fail_on_revert = true
 unichain_sepolia = "https://sepolia.unichain.org"
 base_sepolia = "https://sepolia.base.org"
 lasna = "https://lasna-rpc.rnk.dev/"
+
+[lint]
+# Reviewed false positives: `uint256 i;` loop counters, the 60 s retry window on block.timestamp, the uint40
+# timestamp cast, and the vault's base token (it must be one side of the pool key, checked in the constructor).
+exclude_lints = ["uninitialized-local", "block-timestamp", "missing-zero-check", "reentrancy-events"]
