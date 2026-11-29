@@ -63,7 +63,7 @@ contract RipcordVaultForkTest is Test {
         quote.approve(address(SWAP), type(uint256).max);
         LIQ.modifyLiquidity(key, ModifyLiquidityParams(-FULL_RANGE, FULL_RANGE, LIQUIDITY, bytes32(0)), "");
 
-        vault = new RipcordVault(PROXY, RVM, PM, key, address(base));
+        vault = new RipcordVault(PROXY, RVM, PM, key, address(base), 0.01e18);
         base.mint(alice, 100e18);
         vm.prank(alice);
         base.approve(address(vault), type(uint256).max);

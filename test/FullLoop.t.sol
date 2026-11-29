@@ -43,7 +43,7 @@ contract FullLoopTest is Test, LogBuilder {
         });
         MockPoolManager pm = new MockPoolManager(address(base), 2_990e18);
         quote.mint(address(pm), 1_000_000e18);
-        vault = new RipcordVault(PROXY, address(rc), IPoolManager(address(pm)), key, address(base));
+        vault = new RipcordVault(PROXY, address(rc), IPoolManager(address(pm)), key, address(base), 0.01e18);
         rc.bindVault(address(vault));
 
         base.mint(alice, 5e18);

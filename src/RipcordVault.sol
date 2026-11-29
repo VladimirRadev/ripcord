@@ -53,6 +53,8 @@ contract RipcordVault is IRipcordVault, AbstractCallback, IUnlockCallback {
     uint24 public immutable poolFee;
     int24 public immutable poolTickSpacing;
     address public immutable poolHooks;
+    /// @notice Smallest escrow a rule may hold. Armed slots are shared, so dust rules must not be free to create.
+    uint256 public immutable minAmount;
 
     uint256 public nextRuleId = 1;
     uint256 public armedCount;
@@ -84,12 +86,14 @@ contract RipcordVault is IRipcordVault, AbstractCallback, IUnlockCallback {
     /// @param poolManager_ Uniswap v4 PoolManager on this chain.
     /// @param key_ The v4 pool rules sell into.
     /// @param baseToken_ The token rules sell (must be one side of `key_`); the other side is what they receive.
+    /// @param minAmount_ Smallest escrow per rule, in base token units.
     constructor(
         address callbackProxy_,
         address reactive_,
         IPoolManager poolManager_,
         PoolKey memory key_,
-        address baseToken_
+        address baseToken_,
+        uint256 minAmount_
     ) payable AbstractCallback(IPayable(payable(callbackProxy_)), reactive_) {
         if (callbackProxy_ == address(0) || reactive_ == address(0) || address(poolManager_) == address(0)) {
             revert ZeroAddress();
@@ -102,6 +106,7 @@ contract RipcordVault is IRipcordVault, AbstractCallback, IUnlockCallback {
         poolFee = key_.fee;
         poolTickSpacing = key_.tickSpacing;
         poolHooks = key_.hooks;
+        minAmount = minAmount_;
     }
 
     // ------------------------------------------------------------------ owner actions
@@ -114,7 +119,7 @@ contract RipcordVault is IRipcordVault, AbstractCallback, IUnlockCallback {
         external
         returns (uint256 ruleId)
     {
-        if (amount == 0 || recipient == address(0)) revert InvalidRule();
+        if (amount == 0 || amount < minAmount || recipient == address(0)) revert InvalidRule();
         _checkPrices(trigger, limit);
         if (armedCount >= MAX_ARMED_RULES) revert TooManyArmedRules();
 
@@ -187,11 +192,12 @@ contract RipcordVault is IRipcordVault, AbstractCallback, IUnlockCallback {
             return;
         }
 
+        // Close the rule before any external call; the catch below reopens it as Failed.
         --armedCount;
+        r.status = Status.Executed;
         try poolManager.unlock(abi.encode(ruleId)) returns (bytes memory result) {
             (uint256 sold, uint256 received) = abi.decode(result, (uint256, uint256));
             uint256 refunded = r.amount - sold;
-            r.status = Status.Executed;
             r.amount = 0;
             if (refunded > 0) IERC20(baseToken).safeTransfer(r.owner, refunded);
             emit RuleExecuted(ruleId, epoch, sold, received, refunded, observedPrice, originBlock, originTxHash);

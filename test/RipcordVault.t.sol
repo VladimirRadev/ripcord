@@ -36,7 +36,7 @@ contract RipcordVaultTest is Test {
         quote.mint(address(pm), 1_000_000e18);
         base.mint(address(pm), 1_000e18);
 
-        vault = new RipcordVault(PROXY, RVM, IPoolManager(address(pm)), key, address(base));
+        vault = new RipcordVault(PROXY, RVM, IPoolManager(address(pm)), key, address(base), 0);
 
         base.mint(alice, 10e18);
         vm.prank(alice);
@@ -83,6 +83,17 @@ contract RipcordVaultTest is Test {
         vault.createRule(Kind.StopLoss, 1e18, 1e37, 1e18, safe); // out of range
         vm.expectRevert(RipcordVault.InvalidRule.selector);
         vault.createRule(Kind.StopLoss, 1e18, 2_800e18, 2_700e18, address(0)); // no recipient
+        vm.stopPrank();
+    }
+
+    function test_createRule_enforcesTheMinimumEscrow() public {
+        RipcordVault strict =
+            new RipcordVault(PROXY, RVM, IPoolManager(address(pm)), vault.poolKey(), address(base), 0.01e18);
+        vm.startPrank(alice);
+        base.approve(address(strict), type(uint256).max);
+        vm.expectRevert(RipcordVault.InvalidRule.selector);
+        strict.createRule(Kind.StopLoss, 0.01e18 - 1, 2_800e18, 2_700e18, safe);
+        strict.createRule(Kind.StopLoss, 0.01e18, 2_800e18, 2_700e18, safe);
         vm.stopPrank();
     }
 
