@@ -41,7 +41,7 @@ contract FullLoopTest is Test, LogBuilder {
             tickSpacing: 60,
             hooks: address(0)
         });
-        MockPoolManager pm = new MockPoolManager(address(base), 2_990e18);
+        MockPoolManager pm = new MockPoolManager(address(base), address(quote), 2_760e18); // destination followed the drop
         quote.mint(address(pm), 1_000_000e18);
         vault = new RipcordVault(PROXY, address(rc), IPoolManager(address(pm)), key, address(base), 0.01e18);
         rc.bindVault(address(vault));
@@ -106,7 +106,7 @@ contract FullLoopTest is Test, LogBuilder {
         // 4. callback reaches the vault, which sells on the destination pool
         vm.recordLogs();
         _deliver(0);
-        assertEq(quote.balanceOf(safe), 5_980e18);
+        assertEq(quote.balanceOf(safe), 5_520e18);
         (,,, RipcordVault.Status status,,,,) = vault.rules(id);
         assertEq(uint8(status), uint8(RipcordVault.Status.Executed));
 

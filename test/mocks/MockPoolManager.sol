@@ -16,7 +16,9 @@ contract MockPoolManager {
     error Forced();
 
     address public immutable base;
+    bool public immutable baseIs0;
     uint256 public basePrice; // quote per base, 1e18
+    uint256 public destinationPriceOverride; // when set, extsload reports this base price instead of basePrice
     uint256 public fillBps = 10_000;
     bool public forceRevert;
 
@@ -26,9 +28,20 @@ contract MockPoolManager {
     mapping(address currency => int256) internal _delta; // + = manager owes caller, - = caller owes manager
     address[2] internal _touched;
 
-    constructor(address base_, uint256 basePrice_) {
+    constructor(address base_, address quote_, uint256 basePrice_) {
         base = base_;
+        baseIs0 = base_ < quote_;
         basePrice = basePrice_;
+    }
+
+    /// @dev Every slot reads as a slot0 whose sqrtPriceX96 encodes the current base price.
+    function extsload(bytes32) external view returns (bytes32) {
+        uint256 p = destinationPriceOverride != 0 ? destinationPriceOverride : basePrice;
+        return bytes32(uint256(PriceMath.toSqrtPriceX96(baseIs0 ? p : PriceMath.invert(p))));
+    }
+
+    function setDestinationPriceOverride(uint256 p) external {
+        destinationPriceOverride = p;
     }
 
     function setBasePrice(uint256 basePrice_) external {
@@ -57,7 +70,6 @@ contract MockPoolManager {
         if (forceRevert) revert Forced();
         _touched = [key.currency0, key.currency1];
 
-        bool baseIs0 = key.currency0 == base;
         uint160 current = PriceMath.toSqrtPriceX96(baseIs0 ? basePrice : PriceMath.invert(basePrice));
         if (params.zeroForOne ? params.sqrtPriceLimitX96 >= current : params.sqrtPriceLimitX96 <= current) {
             revert PriceLimitAlreadyExceeded(current, params.sqrtPriceLimitX96);

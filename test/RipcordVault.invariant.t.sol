@@ -18,7 +18,7 @@ contract VaultHandler is Test {
     MockToken public immutable base;
     MockToken public immutable quote;
     MockPoolManager public immutable pm;
-    address[3] internal actors = [address(0xA1), address(0xA2), address(0xA3)];
+    address[3] public actors = [address(0xA1), address(0xA2), address(0xA3)];
 
     uint256 public escrowIn; // tokens owners deposited
     uint256 public escrowOut; // tokens returned to owners (cancel / refund) + sold into the pool
@@ -41,7 +41,7 @@ contract VaultHandler is Test {
         amount = uint128(bound(amount, 1, 100e18));
         trigger = uint128(bound(trigger, 1_000e18, 5_000e18));
         limit = uint128(bound(limit, 500e18, trigger));
-        if (vault.armedCount() >= vault.MAX_ARMED_RULES()) return;
+        if (vault.armedCount() >= vault.MAX_ARMED_RULES() || vault.armedOf(a) >= vault.MAX_ARMED_PER_OWNER()) return;
         vm.prank(a);
         vault.createRule(tp ? Kind.TakeProfit : Kind.StopLoss, amount, trigger, limit, a);
         escrowIn += amount;
@@ -52,7 +52,11 @@ contract VaultHandler is Test {
         if (id == 0) return;
         (address owner,,, RipcordVault.Status s,,,,) = vault.rules(id);
         if (s != RipcordVault.Status.Armed && s != RipcordVault.Status.Failed) return;
-        if (s == RipcordVault.Status.Failed && vault.armedCount() >= vault.MAX_ARMED_RULES()) return;
+        if (
+            s == RipcordVault.Status.Failed
+                && (vault.armedCount() >= vault.MAX_ARMED_RULES()
+                    || vault.armedOf(owner) >= vault.MAX_ARMED_PER_OWNER())
+        ) return;
         trigger = uint128(bound(trigger, 1_000e18, 5_000e18));
         limit = uint128(bound(limit, 500e18, trigger));
         vm.prank(owner);
@@ -111,7 +115,7 @@ contract RipcordVaultInvariantTest is Test {
             tickSpacing: 60,
             hooks: address(0)
         });
-        MockPoolManager pm = new MockPoolManager(address(base), 3_000e18);
+        MockPoolManager pm = new MockPoolManager(address(base), address(quote), 3_000e18);
         quote.mint(address(pm), type(uint128).max);
         vault = new RipcordVault(
             0x476F44b11F5C942c58f4c8E3d0300E5710743585,
@@ -137,6 +141,11 @@ contract RipcordVaultInvariantTest is Test {
         }
         assertEq(base.balanceOf(address(vault)), open, "balance == open escrow");
         assertEq(vault.armedCount(), armed, "armedCount");
+        uint256 perOwner;
+        for (uint256 i; i < 3; ++i) {
+            perOwner += vault.armedOf(handler.actors(i));
+        }
+        assertEq(perOwner, armed, "per-owner counters add up");
     }
 
     /// Conservation: deposits = still escrowed + paid out (refunds, cancels, sales).

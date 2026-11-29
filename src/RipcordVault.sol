@@ -6,18 +6,23 @@ import {SafeERC20} from "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol
 import {AbstractCallback} from "@reactive/src/base/AbstractCallback.sol";
 import {IPayable} from "@reactive/src/interfaces/IPayable.sol";
 import {Kind, DisarmReason, IRipcordVault} from "./interfaces/IRipcordVault.sol";
-import {IPoolManager, IUnlockCallback, PoolKey, SwapParams} from "./interfaces/IUniswapV4.sol";
+import {IPoolManager, IUnlockCallback, PoolKey, SwapParams, PoolIdLib} from "./interfaces/IUniswapV4.sol";
 import {PriceMath} from "./libraries/PriceMath.sol";
 
 /// @title RipcordVault
 /// @notice Destination-chain half of Ripcord. A user escrows base tokens here together with a rule
 ///         ("sell if the price falls to 2 800, never below 2 700, send the proceeds to my safe address").
 ///         When the reactive contract on Reactive Network sees the trigger crossed on the origin chain, the
-///         callback proxy calls `executeRule`, and the vault sells the escrow on Uniswap v4 with the rule's limit
-///         as the v4 price limit. The callback can do nothing else: it cannot pick the amount, the pool, the
-///         price limit or the recipient — all of those come from the rule the owner stored here.
+///         callback proxy calls `executeRule`. The vault then
+///           1. confirms the trigger on its own pool (the destination pool's price must be past the trigger too),
+///           2. sells the escrow on Uniswap v4 with a price limit that keeps the average price, after the pool
+///              fee, at or above the rule's limit.
+///         The callback cannot pick the amount, the pool, the price limit or the recipient: all of those come
+///         from the rule the owner stored here. Every delivered callback ends in an event the reactive contract
+///         follows (`RuleDisarmed` or a re-announced `RuleArmed`), so its mirror never goes stale.
 contract RipcordVault is IRipcordVault, AbstractCallback, IUnlockCallback {
     using SafeERC20 for IERC20;
+    using PoolIdLib for PoolKey;
 
     enum Status {
         None,
@@ -28,8 +33,9 @@ contract RipcordVault is IRipcordVault, AbstractCallback, IUnlockCallback {
     }
 
     enum IgnoreReason {
-        NotArmedOrStale,
-        ConditionNotMet
+        NotArmedOrStale, // the rule changed or closed after the trigger was computed: nothing to do
+        OriginNotCrossed, // the reported origin price does not satisfy the stored rule: re-armed
+        DestinationNotCrossed // the destination pool has not moved past the trigger: re-armed
     }
 
     struct Rule {
@@ -45,6 +51,10 @@ contract RipcordVault is IRipcordVault, AbstractCallback, IUnlockCallback {
 
     /// @notice Same bound as the reactive mirror, so every armed rule is always watched.
     uint256 public constant MAX_ARMED_RULES = 64;
+    /// @notice Armed rules per owner, so one account cannot take every shared slot.
+    uint256 public constant MAX_ARMED_PER_OWNER = 8;
+    /// @dev Uniswap v4 `Pool.State` mapping slot inside the PoolManager (v4-core StateLibrary.POOLS_SLOT).
+    bytes32 internal constant POOLS_SLOT = bytes32(uint256(6));
 
     IPoolManager public immutable poolManager;
     address public immutable baseToken;
@@ -53,11 +63,13 @@ contract RipcordVault is IRipcordVault, AbstractCallback, IUnlockCallback {
     uint24 public immutable poolFee;
     int24 public immutable poolTickSpacing;
     address public immutable poolHooks;
+    bytes32 public immutable poolId;
     /// @notice Smallest escrow a rule may hold. Armed slots are shared, so dust rules must not be free to create.
     uint256 public immutable minAmount;
 
     uint256 public nextRuleId = 1;
     uint256 public armedCount;
+    mapping(address owner => uint256) public armedOf;
     mapping(uint256 ruleId => Rule) public rules;
 
     event RuleExecuted(
@@ -80,11 +92,12 @@ contract RipcordVault is IRipcordVault, AbstractCallback, IUnlockCallback {
     error OnlyPoolManager();
     error BaseNotInPool();
     error ZeroAddress();
+    error UnsupportedPool();
 
     /// @param callbackProxy_ Reactive Network callback proxy on this chain (pays out and authenticates callbacks).
     /// @param reactive_ The RipcordReactive contract on Reactive Network allowed to trigger callbacks.
     /// @param poolManager_ Uniswap v4 PoolManager on this chain.
-    /// @param key_ The v4 pool rules sell into.
+    /// @param key_ The v4 pool rules sell into (static fee, no hooks).
     /// @param baseToken_ The token rules sell (must be one side of `key_`); the other side is what they receive.
     /// @param minAmount_ Smallest escrow per rule, in base token units.
     constructor(
@@ -99,6 +112,7 @@ contract RipcordVault is IRipcordVault, AbstractCallback, IUnlockCallback {
             revert ZeroAddress();
         }
         if (baseToken_ != key_.currency0 && baseToken_ != key_.currency1) revert BaseNotInPool();
+        if (key_.fee >= 1_000_000 || key_.hooks != address(0)) revert UnsupportedPool(); // static fee, no hooks
         poolManager = poolManager_;
         baseToken = baseToken_;
         baseIsCurrency0 = baseToken_ == key_.currency0;
@@ -106,6 +120,7 @@ contract RipcordVault is IRipcordVault, AbstractCallback, IUnlockCallback {
         poolFee = key_.fee;
         poolTickSpacing = key_.tickSpacing;
         poolHooks = key_.hooks;
+        poolId = key_.toId();
         minAmount = minAmount_;
     }
 
@@ -113,7 +128,8 @@ contract RipcordVault is IRipcordVault, AbstractCallback, IUnlockCallback {
 
     /// @notice Escrow `amount` base tokens and arm a rule.
     /// @param trigger Price (quote per base, 1e18) at which the rule fires.
-    /// @param limit Worst price (quote per base, 1e18) the vault may sell at. Must be <= trigger.
+    /// @param limit Lowest average price (quote per base, 1e18, after the pool fee) the vault may sell at.
+    ///        Must be <= trigger.
     /// @param recipient Where the quote tokens go (e.g. a cold wallet).
     function createRule(Kind kind, uint128 amount, uint128 trigger, uint128 limit, address recipient)
         external
@@ -121,7 +137,7 @@ contract RipcordVault is IRipcordVault, AbstractCallback, IUnlockCallback {
     {
         if (amount == 0 || amount < minAmount || recipient == address(0)) revert InvalidRule();
         _checkPrices(trigger, limit);
-        if (armedCount >= MAX_ARMED_RULES) revert TooManyArmedRules();
+        _takeSlot(msg.sender);
 
         ruleId = nextRuleId++;
         rules[ruleId] = Rule({
@@ -134,7 +150,6 @@ contract RipcordVault is IRipcordVault, AbstractCallback, IUnlockCallback {
             trigger: trigger,
             limit: limit
         });
-        ++armedCount;
 
         IERC20(baseToken).safeTransferFrom(msg.sender, address(this), amount);
         emit RuleArmed(ruleId, msg.sender, 1, kind, trigger, limit, amount, recipient);
@@ -147,20 +162,18 @@ contract RipcordVault is IRipcordVault, AbstractCallback, IUnlockCallback {
         if (r.status != Status.Armed && r.status != Status.Failed) revert WrongStatus();
         _checkPrices(trigger, limit);
         if (r.status == Status.Failed) {
-            if (armedCount >= MAX_ARMED_RULES) revert TooManyArmedRules();
-            ++armedCount;
+            _takeSlot(r.owner);
             r.status = Status.Armed;
         }
         r.trigger = trigger;
         r.limit = limit;
-        uint32 epoch = ++r.epoch;
-        emit RuleArmed(ruleId, r.owner, epoch, r.kind, trigger, limit, r.amount, r.recipient);
+        _announce(ruleId, r);
     }
 
     /// @notice Withdraw the escrow of an armed or failed rule.
     function cancelRule(uint256 ruleId) external {
         Rule storage r = _owned(ruleId);
-        if (r.status == Status.Armed) --armedCount;
+        if (r.status == Status.Armed) _releaseSlot(r.owner);
         else if (r.status != Status.Failed) revert WrongStatus();
         r.status = Status.Cancelled;
         uint256 amount = r.amount;
@@ -182,18 +195,27 @@ contract RipcordVault is IRipcordVault, AbstractCallback, IUnlockCallback {
     ) external onlyServiceProvider onlyCallbackSender(rvmId) {
         Rule storage r = rules[ruleId];
         if (r.status != Status.Armed || r.epoch != epoch) {
+            // The rule was updated, cancelled or settled after this trigger was computed; the reactive contract
+            // already received the RuleArmed / RuleDisarmed event for that change.
             emit CallbackIgnored(ruleId, epoch, IgnoreReason.NotArmedOrStale);
             return;
         }
-        // Defence in depth: re-check the trigger condition against the rule stored here.
-        bool crossed = r.kind == Kind.StopLoss ? observedPrice <= r.trigger : observedPrice >= r.trigger;
-        if (!crossed) {
-            emit CallbackIgnored(ruleId, epoch, IgnoreReason.ConditionNotMet);
+        // Defence in depth: the reported origin price must satisfy the stored rule ...
+        if (!_crossed(r, observedPrice)) {
+            emit CallbackIgnored(ruleId, epoch, IgnoreReason.OriginNotCrossed);
+            _announce(ruleId, r);
+            return;
+        }
+        // ... and so must the pool we sell into. A swap-and-swap-back on the origin pool (one transaction, no
+        // capital at risk) can fake the first condition, but it cannot move this pool at the same time.
+        if (!_crossed(r, destinationPrice())) {
+            emit CallbackIgnored(ruleId, epoch, IgnoreReason.DestinationNotCrossed);
+            _announce(ruleId, r);
             return;
         }
 
         // Close the rule before any external call; the catch below reopens it as Failed.
-        --armedCount;
+        _releaseSlot(r.owner);
         r.status = Status.Executed;
         try poolManager.unlock(abi.encode(ruleId)) returns (bytes memory result) {
             (uint256 sold, uint256 received) = abi.decode(result, (uint256, uint256));
@@ -216,13 +238,12 @@ contract RipcordVault is IRipcordVault, AbstractCallback, IUnlockCallback {
         if (msg.sender != address(poolManager)) revert OnlyPoolManager();
         Rule storage r = rules[abi.decode(data, (uint256))];
 
-        // Selling base moves the pool price against base. With base = currency0 the v4 price (token1/token0)
-        // falls, so the limit is a floor; with base = currency1 it rises, so the limit is 1/limit as a ceiling.
-        uint160 sqrtLimit = PriceMath.toSqrtPriceX96(baseIsCurrency0 ? uint256(r.limit) : PriceMath.invert(r.limit));
         int256 delta = poolManager.swap(
             poolKey(),
             SwapParams({
-                zeroForOne: baseIsCurrency0, amountSpecified: -int256(uint256(r.amount)), sqrtPriceLimitX96: sqrtLimit
+                zeroForOne: baseIsCurrency0,
+                amountSpecified: -int256(uint256(r.amount)),
+                sqrtPriceLimitX96: sqrtPriceLimit(r.limit)
             }),
             ""
         );
@@ -259,12 +280,50 @@ contract RipcordVault is IRipcordVault, AbstractCallback, IUnlockCallback {
         });
     }
 
+    /// @notice Current base price (quote per base, 1e18) of the destination pool, read from the PoolManager's slot0.
+    function destinationPrice() public view returns (uint256) {
+        bytes32 slot0 = poolManager.extsload(keccak256(abi.encodePacked(poolId, POOLS_SLOT)));
+        // forge-lint: disable-next-line(unsafe-typecast) sqrtPriceX96 is the low 160 bits of slot0
+        return PriceMath.basePrice(uint160(uint256(slot0)), baseIsCurrency0);
+    }
+
+    /// @notice The v4 price limit for a sale with average price >= `limit` after the pool fee.
+    /// @dev Selling base moves the pool price against base, and the fee is taken from the input, so the marginal
+    ///      price the seller gets is pool price * (1 - fee). Stopping the pool at limit / (1 - fee) keeps the
+    ///      marginal, and therefore the average, price at or above `limit`. With base = currency0 the v4 price
+    ///      (token1 / token0) falls, so the limit is a floor; with base = currency1 it rises, so 1/limit is a ceiling.
+    function sqrtPriceLimit(uint256 limit) public view returns (uint160) {
+        uint256 poolLimit = (limit * 1_000_000 + (1_000_000 - poolFee) - 1) / (1_000_000 - poolFee); // round up
+        return PriceMath.toSqrtPriceX96(baseIsCurrency0 ? poolLimit : PriceMath.invert(poolLimit));
+    }
+
     /// @notice Settles any debt with the callback proxy from this contract's ETH balance. Open to anyone.
     function coverDebt() external {
         _coverDebt();
     }
 
     // ------------------------------------------------------------------ internal
+
+    function _crossed(Rule storage r, uint256 price) internal view returns (bool) {
+        return r.kind == Kind.StopLoss ? price <= r.trigger : price >= r.trigger;
+    }
+
+    /// @dev Starts a new epoch and re-announces the rule, which (re)arms it in the reactive mirror.
+    function _announce(uint256 ruleId, Rule storage r) internal {
+        uint32 epoch = ++r.epoch;
+        emit RuleArmed(ruleId, r.owner, epoch, r.kind, r.trigger, r.limit, r.amount, r.recipient);
+    }
+
+    function _takeSlot(address owner) internal {
+        if (armedCount >= MAX_ARMED_RULES || armedOf[owner] >= MAX_ARMED_PER_OWNER) revert TooManyArmedRules();
+        ++armedCount;
+        ++armedOf[owner];
+    }
+
+    function _releaseSlot(address owner) internal {
+        --armedCount;
+        --armedOf[owner];
+    }
 
     function _owned(uint256 ruleId) internal view returns (Rule storage r) {
         r = rules[ruleId];

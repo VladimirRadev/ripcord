@@ -48,6 +48,8 @@ interface IPoolManager {
     function sync(address currency) external;
     function settle() external payable returns (uint256 paid);
     function take(address currency, address to, uint256 amount) external;
+    /// @notice Reads one storage slot of the PoolManager (used to read a pool's slot0 / sqrtPriceX96).
+    function extsload(bytes32 slot) external view returns (bytes32 value);
 }
 
 interface IUnlockCallback {

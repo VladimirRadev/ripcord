@@ -18,7 +18,7 @@ import {MockToken} from "../../src/mocks/MockToken.sol";
 /// @notice Runs the vault against the real Uniswap v4 deployment on a Base Sepolia fork.
 ///         Skipped unless BASE_SEPOLIA_RPC_URL is set, e.g.
 ///         BASE_SEPOLIA_RPC_URL=https://sepolia.base.org forge test --match-path 'test/fork/*'
-contract RipcordVaultForkTest is Test {
+abstract contract RipcordVaultForkTest is Test {
     IPoolManager internal constant PM = IPoolManager(0x05E73354cFDd6745C338b50BcFDfA3Aa6fA03408);
     IPoolModifyLiquidityTest internal constant LIQ =
         IPoolModifyLiquidityTest(0x37429cD17Cb1454C34E7F50b09725202Fd533039);
@@ -44,8 +44,9 @@ contract RipcordVaultForkTest is Test {
         }
         vm.createSelectFork(rpc);
 
-        base = new MockToken("Ripcord Test Ether", "rcETH");
-        quote = new MockToken("Ripcord Test Dollar", "rcUSD");
+        MockToken t1 = new MockToken("Ripcord Test Ether", "rcETH");
+        MockToken t2 = new MockToken("Ripcord Test Dollar", "rcUSD");
+        (base, quote) = _baseIsCurrency0() == (address(t1) < address(t2)) ? (t1, t2) : (t2, t1);
         baseIs0 = address(base) < address(quote);
         key = PoolKey({
             currency0: baseIs0 ? address(base) : address(quote),
@@ -68,6 +69,8 @@ contract RipcordVaultForkTest is Test {
         vm.prank(alice);
         base.approve(address(vault), type(uint256).max);
     }
+
+    function _baseIsCurrency0() internal pure virtual returns (bool);
 
     function _rule(uint128 amount, uint128 trigger, uint128 limit) internal returns (uint256 id) {
         vm.prank(alice);
@@ -97,18 +100,35 @@ contract RipcordVaultForkTest is Test {
         );
     }
 
+    function test_fork_destinationPriceReadsTheRealPool() public {
+        assertApproxEqRel(vault.destinationPrice(), 3_000e18, 1e12);
+        _moveBasePriceDownTo(2_790e18);
+        assertApproxEqRel(vault.destinationPrice(), 2_790e18, 1e12);
+    }
+
     function test_fork_stopLossSellsOnRealV4() public {
+        _moveBasePriceDownTo(2_790e18); // the destination market followed the origin below 2 800
         uint256 id = _rule(1e18, 2_800e18, 2_700e18);
         _fire(id, 1);
         assertEq(uint8(_status(id)), uint8(RipcordVault.Status.Executed));
         uint256 got = quote.balanceOf(safe);
-        // 1 rcETH into a 100 rcETH pool at 3000: ~0.3 % fee + ~1 % impact.
-        assertGt(got, 2_940e18);
-        assertLt(got, 3_000e18);
+        // 1 rcETH into a ~100 rcETH pool at 2 790: 0.3 % fee + ~1 % impact.
+        assertGt(got, 2_700e18);
+        assertLt(got, 2_790e18);
         assertEq(base.balanceOf(address(vault)), 0);
     }
 
+    function test_fork_destinationNotCrossed_reArmsWithoutSelling() public {
+        uint256 id = _rule(1e18, 2_800e18, 2_700e18); // pool still at 3 000
+        _fire(id, 1);
+        (, uint32 epoch,, RipcordVault.Status s,,,,) = vault.rules(id);
+        assertEq(uint8(s), uint8(RipcordVault.Status.Armed));
+        assertEq(epoch, 2, "re-announced for the reactive mirror");
+        assertEq(base.balanceOf(address(vault)), 1e18);
+    }
+
     function test_fork_limitStopsTheSaleAndRefundsTheRest() public {
+        _moveBasePriceDownTo(2_940e18);
         uint256 id = _rule(20e18, 2_950e18, 2_900e18);
         uint256 aliceBefore = base.balanceOf(alice);
         _fire(id, 1);
@@ -117,7 +137,18 @@ contract RipcordVaultForkTest is Test {
         assertLt(refunded, 20e18);
         uint256 got = quote.balanceOf(safe);
         uint256 sold = 20e18 - refunded;
-        assertGe(got * 1e18 / sold, 2_900e18, "average price never below the limit");
+        assertGe(got * 1e18 / sold, 2_900e18, "average price after the fee never below the limit");
+    }
+
+    /// Reviewer case: pool at 2 905, limit 2 900. Selling there nets 2 905 * 0.997 = 2 896 < 2 900, so the vault
+    /// must not sell at all (before the fee adjustment it sold at an average of 2 893.79).
+    function test_fork_nearTheLimit_neverSellsBelowItAfterTheFee() public {
+        _moveBasePriceDownTo(2_905e18);
+        uint256 id = _rule(20e18, 2_950e18, 2_900e18);
+        _fire(id, 1);
+        assertEq(quote.balanceOf(safe), 0);
+        assertEq(uint8(_status(id)), uint8(RipcordVault.Status.Failed));
+        assertEq(base.balanceOf(address(vault)), 20e18);
     }
 
     function test_fork_poolAlreadyBelowLimit_failsAndKeepsEscrow() public {
@@ -129,5 +160,17 @@ contract RipcordVaultForkTest is Test {
         vm.prank(alice);
         vault.cancelRule(id);
         assertEq(base.balanceOf(alice), 100e18);
+    }
+}
+
+contract RipcordVaultForkBaseIsCurrency0Test is RipcordVaultForkTest {
+    function _baseIsCurrency0() internal pure override returns (bool) {
+        return true;
+    }
+}
+
+contract RipcordVaultForkBaseIsCurrency1Test is RipcordVaultForkTest {
+    function _baseIsCurrency0() internal pure override returns (bool) {
+        return false;
     }
 }

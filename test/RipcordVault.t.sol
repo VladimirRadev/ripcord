@@ -9,8 +9,10 @@ import {Kind, DisarmReason, IRipcordVault} from "../src/interfaces/IRipcordVault
 import {IPoolManager, PoolKey} from "../src/interfaces/IUniswapV4.sol";
 import {MockToken} from "../src/mocks/MockToken.sol";
 import {MockPoolManager} from "./mocks/MockPoolManager.sol";
+import {PriceMath} from "../src/libraries/PriceMath.sol";
 
-contract RipcordVaultTest is Test {
+/// @dev Runs twice: with the base token as currency0 and as currency1 of the pool (the price math differs).
+abstract contract RipcordVaultTest is Test {
     address internal constant PROXY = 0x476F44b11F5C942c58f4c8E3d0300E5710743585; // Base Sepolia callback proxy
     address internal constant RVM = address(0x5EAC7); // the reactive contract on Lasna
     address internal alice = makeAddr("alice");
@@ -21,10 +23,15 @@ contract RipcordVaultTest is Test {
     MockPoolManager internal pm;
     RipcordVault internal vault;
 
+    function _baseIsCurrency0() internal pure virtual returns (bool);
+
     function setUp() public {
-        base = new MockToken("Ripcord Test Ether", "rcETH");
-        quote = new MockToken("Ripcord Test Dollar", "rcUSD");
+        MockToken t1 = new MockToken("Ripcord Test Ether", "rcETH");
+        MockToken t2 = new MockToken("Ripcord Test Dollar", "rcUSD");
+        bool firstIsLower = address(t1) < address(t2);
+        (base, quote) = _baseIsCurrency0() == firstIsLower ? (t1, t2) : (t2, t1);
         bool baseIs0 = address(base) < address(quote);
+        assertEq(baseIs0, _baseIsCurrency0());
         PoolKey memory key = PoolKey({
             currency0: baseIs0 ? address(base) : address(quote),
             currency1: baseIs0 ? address(quote) : address(base),
@@ -32,7 +39,8 @@ contract RipcordVaultTest is Test {
             tickSpacing: 60,
             hooks: address(0)
         });
-        pm = new MockPoolManager(address(base), 3_000e18);
+        // The destination pool already trades at 2 750: a stop-loss at 2 800 is confirmed there.
+        pm = new MockPoolManager(address(base), address(quote), 2_750e18);
         quote.mint(address(pm), 1_000_000e18);
         base.mint(address(pm), 1_000e18);
 
@@ -97,11 +105,27 @@ contract RipcordVaultTest is Test {
         vm.stopPrank();
     }
 
+    function test_createRule_boundedPerOwner() public {
+        uint256 cap = vault.MAX_ARMED_PER_OWNER();
+        for (uint256 i; i < cap; ++i) {
+            _create(Kind.StopLoss, 1, 2_800e18, 2_700e18);
+        }
+        vm.prank(alice);
+        vm.expectRevert(RipcordVault.TooManyArmedRules.selector);
+        vault.createRule(Kind.StopLoss, 1, 2_800e18, 2_700e18, safe);
+        assertEq(vault.armedOf(alice), cap);
+    }
+
     function test_createRule_boundedByMaxArmedRules() public {
         uint256 max = vault.MAX_ARMED_RULES();
-        base.mint(alice, max * 1e18);
+        uint256 cap = vault.MAX_ARMED_PER_OWNER();
         for (uint256 i; i < max; ++i) {
-            _create(Kind.StopLoss, 1, 2_800e18, 2_700e18);
+            address owner = address(uint160(0x1000 + i / cap));
+            base.mint(owner, 1);
+            vm.startPrank(owner);
+            base.approve(address(vault), 1);
+            vault.createRule(Kind.StopLoss, 1, 2_800e18, 2_700e18, safe);
+            vm.stopPrank();
         }
         vm.prank(alice);
         vm.expectRevert(RipcordVault.TooManyArmedRules.selector);
@@ -171,44 +195,79 @@ contract RipcordVaultTest is Test {
     function test_stopLoss_sellsIntoTheDestinationPool() public {
         uint256 id = _create(Kind.StopLoss, 1e18, 2_800e18, 2_700e18);
         vm.expectEmit(true, false, false, true, address(vault));
-        emit RipcordVault.RuleExecuted(id, 1, 1e18, 3_000e18, 0, 2_750e18, 123, 0xabc);
+        emit RipcordVault.RuleExecuted(id, 1, 1e18, 2_750e18, 0, 2_750e18, 123, 0xabc);
         _callback(id, 1, 2_750e18);
 
-        assertEq(quote.balanceOf(safe), 3_000e18, "proceeds go to the rule's recipient");
+        assertEq(quote.balanceOf(safe), 2_750e18, "proceeds go to the rule's recipient");
         assertEq(base.balanceOf(address(vault)), 0);
         assertEq(vault.armedCount(), 0);
         assertEq(uint8(_status(id)), uint8(RipcordVault.Status.Executed));
 
         _callback(id, 1, 2_700e18); // a duplicate delivery is a no-op
-        assertEq(quote.balanceOf(safe), 3_000e18);
+        assertEq(quote.balanceOf(safe), 2_750e18);
     }
 
     function test_takeProfit_sells() public {
+        pm.setBasePrice(2_950e18); // the destination pool rallied too
         uint256 id = _create(Kind.TakeProfit, 2e18, 2_900e18, 2_850e18);
         _callback(id, 1, 2_950e18);
-        assertEq(quote.balanceOf(safe), 6_000e18);
+        assertEq(quote.balanceOf(safe), 5_900e18);
     }
 
     function test_partialFill_refundsTheRestToTheOwner() public {
         pm.setFillBps(4_000); // the price limit stopped the swap after 40 %
         uint256 id = _create(Kind.StopLoss, 1e18, 2_800e18, 2_700e18);
         _callback(id, 1, 2_750e18);
-        assertEq(quote.balanceOf(safe), 1_200e18);
+        assertEq(quote.balanceOf(safe), 1_100e18);
         assertEq(base.balanceOf(alice), 9e18 + 0.6e18, "unsold part back to the owner");
         assertEq(base.balanceOf(address(vault)), 0);
     }
 
-    function test_conditionNotMet_isIgnored() public {
+    function test_originPriceNotCrossed_isIgnoredAndReArmed() public {
         uint256 id = _create(Kind.StopLoss, 1e18, 2_800e18, 2_700e18);
         vm.expectEmit(true, false, false, true, address(vault));
-        emit RipcordVault.CallbackIgnored(id, 1, RipcordVault.IgnoreReason.ConditionNotMet);
+        emit RipcordVault.CallbackIgnored(id, 1, RipcordVault.IgnoreReason.OriginNotCrossed);
+        vm.expectEmit(true, true, false, true, address(vault));
+        emit IRipcordVault.RuleArmed(id, alice, 2, Kind.StopLoss, 2_800e18, 2_700e18, 1e18, safe);
         _callback(id, 1, 2_900e18);
         assertEq(uint8(_status(id)), uint8(RipcordVault.Status.Armed));
         assertEq(quote.balanceOf(safe), 0);
     }
 
+    /// A swap-and-swap-back on the origin pool can fake the trigger there, but not on the pool we sell into.
+    function test_destinationNotCrossed_isIgnoredAndReArmed() public {
+        pm.setBasePrice(3_000e18); // destination pool never moved
+        uint256 id = _create(Kind.StopLoss, 1e18, 2_800e18, 2_700e18);
+        vm.expectEmit(true, false, false, true, address(vault));
+        emit RipcordVault.CallbackIgnored(id, 1, RipcordVault.IgnoreReason.DestinationNotCrossed);
+        vm.expectEmit(true, true, false, true, address(vault));
+        emit IRipcordVault.RuleArmed(id, alice, 2, Kind.StopLoss, 2_800e18, 2_700e18, 1e18, safe);
+        _callback(id, 1, 2_750e18);
+        assertEq(uint8(_status(id)), uint8(RipcordVault.Status.Armed));
+        assertEq(base.balanceOf(address(vault)), 1e18, "nothing sold");
+        assertEq(vault.armedCount(), 1);
+
+        // once the destination pool confirms, the next trigger (epoch 2) sells
+        pm.setBasePrice(2_760e18);
+        _callback(id, 2, 2_750e18);
+        assertEq(quote.balanceOf(safe), 2_760e18);
+    }
+
+    function test_destinationPrice_readsThePoolSlot0() public view {
+        assertApproxEqRel(vault.destinationPrice(), 2_750e18, 1e9);
+    }
+
+    /// The v4 price limit is pushed above the rule's limit by the pool fee, so the price the seller actually gets
+    /// (pool price minus fee) never drops below the rule's limit.
+    function test_sqrtPriceLimit_includesThePoolFee() public view {
+        uint256 limit = 2_700e18;
+        uint256 poolLimit = PriceMath.basePrice(vault.sqrtPriceLimit(limit), _baseIsCurrency0());
+        assertGe(poolLimit * (1_000_000 - 3000) / 1_000_000, limit - 1e9);
+        assertApproxEqRel(poolLimit, limit * 1_000_000 / (1_000_000 - 3000), 1e10);
+    }
+
     function test_destinationBelowLimit_failsSafelyAndKeepsTheEscrow() public {
-        // Destination pool already trades at 2 600, below the 2 700 limit: v4 refuses the swap.
+        // Destination pool already trades at 2 600, below the 2 700 limit (2 708 with the fee): v4 refuses.
         pm.setBasePrice(2_600e18);
         uint256 id = _create(Kind.StopLoss, 1e18, 2_800e18, 2_700e18);
 
@@ -246,5 +305,17 @@ contract RipcordVaultTest is Test {
         vm.etch(PROXY, hex"00"); // give the proxy code so the payment call is not rejected
         vault.coverDebt();
         assertEq(address(vault).balance, 0.09 ether);
+    }
+}
+
+contract RipcordVaultBaseIsCurrency0Test is RipcordVaultTest {
+    function _baseIsCurrency0() internal pure override returns (bool) {
+        return true;
+    }
+}
+
+contract RipcordVaultBaseIsCurrency1Test is RipcordVaultTest {
+    function _baseIsCurrency0() internal pure override returns (bool) {
+        return false;
     }
 }
