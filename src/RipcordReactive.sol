@@ -31,9 +31,10 @@ contract RipcordReactive is AbstractReactive {
     uint64 public constant CALLBACK_GAS_LIMIT = 1_000_000;
     /// @notice Same bound as the vault enforces, so the mirror can always hold every armed rule.
     uint256 public constant MAX_ACTIVE_RULES = 64;
-    /// @notice Callbacks requested per reactive transaction; keeps `react()` far below the 900k gas cap.
-    ///         Rules beyond the cap stay armed and fire on the next swap.
-    uint256 public constant MAX_TRIGGERS_PER_EVENT = 8;
+    /// @notice Callbacks requested per reactive transaction; keeps `react()` well below the 900k gas cap even
+    ///         with a full mirror (worst case measured in RipcordReactiveGasTest). Rules beyond the cap stay armed
+    ///         and fire on the next swap.
+    uint256 public constant MAX_TRIGGERS_PER_EVENT = 6;
 
     // ------------------------------------------------------------------ configuration
 

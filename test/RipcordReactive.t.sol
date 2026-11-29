@@ -3,6 +3,7 @@ pragma solidity ^0.8.29;
 
 import {Test} from "forge-std/Test.sol";
 import {IReactive} from "@reactive/src/interfaces/IReactive.sol";
+import {ISystemContract} from "@reactive/src/interfaces/ISystemContract.sol";
 import {AbstractPayer} from "@reactive/src/base/AbstractPayer.sol";
 import {RipcordReactive} from "../src/RipcordReactive.sol";
 import {Kind, DisarmReason, IRipcordVault} from "../src/interfaces/IRipcordVault.sol";
@@ -292,5 +293,67 @@ contract RipcordReactiveTest is Test, LogBuilder {
         RipcordReactive funded =
             new RipcordReactive{value: 0.5 ether}(ORIGIN_CHAIN, POOL_MANAGER, POOL_ID, true, DEST_CHAIN);
         assertEq(address(funded).balance, 0.5 ether);
+    }
+}
+
+/// @notice Gas-realistic system contract: like the real one it emits `CallbackRequest` instead of storing it.
+contract LeanSystem {
+    event CallbackRequest(
+        uint256 indexed chainId, address indexed sender, address indexed recipient, uint8 version, bytes configuration
+    );
+
+    function subscribe(uint256, address, uint256, uint256, uint256, uint256) external {}
+
+    function requestCallbackV_1_0(ISystemContract.CallbackConfiguration_V_1_0 memory c) external {
+        emit CallbackRequest(c.chainId, msg.sender, c.recipient, 0, abi.encode(c));
+    }
+}
+
+contract RipcordReactiveGasTest is Test, LogBuilder {
+    /// Worst case for one reactive transaction: a full mirror (64 rules) where every rule crosses at once.
+    /// Must stay inside Reactive Network's 900 000 gas cap for react(), with room to spare.
+    function test_worstCaseReactFitsTheGasCap() public {
+        vm.etch(SYSTEM_ADDR, address(new LeanSystem()).code);
+        RipcordReactive rc = new RipcordReactive(ORIGIN_CHAIN, POOL_MANAGER, POOL_ID, true, DEST_CHAIN);
+        rc.bindVault(address(0xBEEF));
+        vm.startPrank(SYSTEM_ADDR);
+        for (uint256 i = 1; i <= rc.MAX_ACTIVE_RULES(); ++i) {
+            rc.react(_armedLog(address(0xBEEF), i, 1, Kind.StopLoss, uint128(2_800e18 + i)));
+        }
+        IReactive.LogRecord memory crash = _swapLogForPrice(2_000e18, true);
+        vm.cool(address(rc)); // storage is cold in a fresh reactive transaction
+        uint256 g = gasleft();
+        rc.react(crash);
+        uint256 used = g - gasleft();
+        vm.stopPrank();
+        emit log_named_uint("worst-case react gas", used);
+        assertLt(used, 700_000);
+    }
+
+    /// The common case: a swap that crosses nothing costs the same no matter how many rules are armed.
+    function test_hotPathIsConstantInTheNumberOfRules() public {
+        vm.etch(SYSTEM_ADDR, address(new LeanSystem()).code);
+        RipcordReactive rc = new RipcordReactive(ORIGIN_CHAIN, POOL_MANAGER, POOL_ID, true, DEST_CHAIN);
+        rc.bindVault(address(0xBEEF));
+        vm.startPrank(SYSTEM_ADDR);
+        rc.react(_armedLog(address(0xBEEF), 1, 1, Kind.StopLoss, 2_000e18));
+        rc.react(_swapLogForPrice(2_999e18, true)); // first tick initialises lastPrice / lastOriginBlock
+        IReactive.LogRecord memory tick = _swapLogForPrice(3_000e18, true);
+        vm.cool(address(rc));
+        uint256 g = gasleft();
+        rc.react(tick);
+        uint256 one = g - gasleft();
+        for (uint256 i = 2; i <= rc.MAX_ACTIVE_RULES(); ++i) {
+            rc.react(_armedLog(address(0xBEEF), i, 1, Kind.StopLoss, 2_000e18));
+        }
+        tick = _swapLogForPrice(3_001e18, true);
+        vm.cool(address(rc));
+        g = gasleft();
+        rc.react(tick);
+        uint256 many = g - gasleft();
+        vm.stopPrank();
+        emit log_named_uint("hot path gas, 1 rule", one);
+        emit log_named_uint("hot path gas, 64 rules", many);
+        assertApproxEqAbs(one, many, 200);
     }
 }
